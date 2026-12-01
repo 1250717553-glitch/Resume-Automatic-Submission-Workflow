@@ -113,6 +113,30 @@ def test_no_visible_entry_is_planned_without_clicks(monkeypatch):
     assert status == 'planned' and not calls
 
 
+def test_apply_button_can_lead_directly_to_success_toast(monkeypatch):
+    clicks = []
+    page = SimpleNamespace()
+    item = {'link': jobs()[0]['link']}
+
+    def find(page, name, timeout=0.3):
+        if name == 'success_toast' and clicks == ['apply_button']:
+            return object(), 'success_toast'
+        return None, ''
+
+    monkeypatch.setattr(apply, '_open_checked_job', lambda page, link: None)
+    monkeypatch.setattr(apply, '_open_path', lambda page: 'A')
+    monkeypatch.setattr(apply, '_captcha', lambda page: None)
+    monkeypatch.setattr(apply, '_find', find)
+    monkeypatch.setattr(apply, '_click', lambda page, name: clicks.append(name) or True)
+    monkeypatch.setattr(apply.time, 'sleep', lambda seconds: None)
+    monkeypatch.setattr(apply, '_send_greeting', lambda page, item: (True, '招呼语已回读'))
+
+    status, note = apply._deliver_one(page, item, jobs()[0])
+
+    assert status == 'sent' and '招呼语已回读' in note
+    assert clicks == ['apply_button']
+
+
 def test_click_exception_is_not_reported_as_success(monkeypatch):
     monkeypatch.setattr(apply, '_open_checked_job', lambda page, link: None)
     class Page:
@@ -187,6 +211,32 @@ def test_true_send_requires_job_binding_for_legacy_greeting(run):
     path.write_text('这是旧岗位文案', encoding='utf-8')
     with pytest.raises(ValueError, match='唯一岗位身份'):
         apply.build_plan(run, jobs(), [1], '', False, require_identity=True)
+
+
+def test_follow_up_block_keeps_application_result_and_halts_batch(run, monkeypatch):
+    from zhilian import auth
+
+    data = jobs()
+    candidates = Path(paths.qualified_jobs_path(run))
+    candidates.write_text(json.dumps(data), encoding='utf-8')
+    plan = apply.build_plan(run, data, [1, 2], '', False, shared_greeting='熟悉接口测试。')
+    seen = []
+    page = SimpleNamespace(get=lambda url: True, quit=lambda: None)
+
+    def deliver(page, item, job):
+        seen.append(item['index'])
+        raise apply.FollowUpBlocked('申请已确认，后续沟通遇到安全验证')
+
+    monkeypatch.setattr(auth, 'open_browser', lambda *args, **kwargs: page)
+    monkeypatch.setattr(apply, 'detect_login_state', lambda page: 'logged_in')
+    monkeypatch.setattr(apply, '_deliver_one', deliver)
+    monkeypatch.setattr(apply.time, 'sleep', lambda seconds: None)
+
+    assert apply._execute(plan, data, run, True, candidate_digest=apply.file_digest(candidates)) == 4
+    assert seen == [1]
+    assert [row['status'] for row in apply_guard.load_ledger()['entries']] == ['applied']
+    log = json.loads(Path(paths.apply_log_path(run)).read_text(encoding='utf-8'))
+    assert [row['status'] for row in log] == ['applied', 'skipped']
 
 
 def test_legacy_folder_is_not_read_as_confirmed_material(run):

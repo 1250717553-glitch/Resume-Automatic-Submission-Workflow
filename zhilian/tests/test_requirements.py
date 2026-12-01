@@ -53,8 +53,10 @@ def test_parse_degree_level_unrecognized_uses_default():
     ('3-5年', 3.0),        # 区间取下限
     ('3~5 年', 3.0),
     ('1.5-2.5年', 1.5),
+    ('2.5年以上', 2.5),
     ('5年以上', 5.0),
     ('经验不限', 0.0),
+    ('不接受应届，要求3年以上相关经验', 3.0),
     ('应届', 0.0),
     ('1年以内', 0.0),
     ('', None),
@@ -74,6 +76,7 @@ def test_parse_exp_years(text, expected):
     ('1.5-2万', (15, 20)),
     ('1-2万', (10, 20)),
     ('15-25K·13薪', (15, 25)),
+    ('月薪1-1.4万，3年经验', (10, 14)),
     ('面议', (0, 0)),
     ('', (0, 0)),
 ])
@@ -117,6 +120,23 @@ def test_extract_requirements_negotiable_salary():
     result = extract_requirements('本科及以上，3年以上经验，薪资面议。')
     assert result['degree_level'] == 4
     assert (result['salary_min'], result['salary_max']) == (0, 0)
+
+
+@pytest.mark.parametrize('text,expected', [
+    ('薪资20-30万元/年', (17, 25)),
+    ('工资450-500元/天', (10, 11)),
+    ('项目预算50万元，月薪12-15K', (12, 15)),
+    ('设备采购预算50万元。', (0, 0)),
+])
+def test_extract_salary_uses_pay_context_and_period(text, expected):
+    result = extract_requirements(text)
+    assert (result['salary_min'], result['salary_max']) == expected
+
+
+def test_unknown_platform_degree_falls_back_only_to_jd_degree():
+    result = extract_requirements('学历要求本科，专业不限。', job={'degree': '未注明'})
+    assert result['degree_level'] == 4
+    assert result['raw']['degree_unlimited'] is False
 
 
 def test_extract_requirements_degree_unlimited():

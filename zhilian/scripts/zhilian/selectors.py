@@ -396,6 +396,7 @@ DETAIL: dict[str, tuple[str, ...]] = {
     # 成功弹窗（比「已投递」标记更及时）
     "success_toast": (
         "xpath://*[contains(text(),'已向对方发送简历和打招呼语')]",
+        "xpath://*[contains(text(),'已向对方发送简历和招呼语')]",
         "xpath://*[contains(text(),'投递成功')]",
     ),
     # 已投递标志（避免重复投递）

@@ -210,6 +210,10 @@ def _applied(page):
     return bool(_find(page, 'applied_flag', timeout=1)[0])
 
 
+def _application_confirmed(page):
+    return bool(_find(page, 'success_toast', timeout=0.3)[0]) or _applied(page)
+
+
 def _message_count(page, greeting):
     # 仅检查消息气泡，不在全页 HTML 查输入框的草稿，避免误报发送成功。
     expected = ' '.join(greeting.split())
@@ -237,7 +241,7 @@ def _wait_applied(page, seconds=6.0):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         _captcha(page)
-        if _find(page, 'success_toast', timeout=0.3)[0] or _applied(page):
+        if _application_confirmed(page):
             return True
         time.sleep(0.4)
     return False
@@ -323,7 +327,7 @@ def _deliver_one(page, item, job):
                 return 'unverified', 'A 按钮点击前消失，未执行任何申请'
             time.sleep(1.2)
             _captcha(page)
-            if _applied(page):
+            if _application_confirmed(page):
                 return _follow_up(page, item, 'A 路径投递已由页面确认；无需再次提交')
             online = page.ele('css:.a-attachment-select__item--online', timeout=1.5)
             if not online or not online.states.is_displayed:

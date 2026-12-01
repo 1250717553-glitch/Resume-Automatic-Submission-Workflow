@@ -29,7 +29,7 @@ def duplicate_ratio(jobs, previous_keys):
 
 
 def should_skip_remaining_pages(page_size, duplicates):
-    return page_size > 0 and duplicates / page_size >= 0.8
+    return page_size > 0 and duplicates >= page_size
 
 
 def _parse_list(html, page=None, base_url='https://sou.zhaopin.com/'):
@@ -198,14 +198,14 @@ def crawl(params: dict, out_csv: str, *, headless=True, count_limit=None,
                             break
                         raise RuntimeError('列表未解析出岗位且未发现空页标志，请用 --dump-html 保存页面核对选择器。')
                     summary['parsed'] += len(jobs)
-                    if previous_keys and duplicate_ratio(jobs, previous_keys) >= 0.8:
+                    keys = {key for job in jobs if (key := dedupe_key(job))}
+                    if should_skip_remaining_pages(len(keys), len(keys & previous_keys)):
                         reason = {'keyword': keyword, 'city': city_name, 'page': page_no,
-                                  'reason': '相邻页重复率≥0.8，跳过剩余分页'}
+                                  'reason': '本页岗位已全部出现在上一页，结束本组合采集'}
                         summary['skip_reasons'].append(reason)
                         summary['skipped'] += len(jobs)
                         LOG.warning('%s', reason)
                         break
-                    keys = {dedupe_key(job) for job in jobs if dedupe_key(job)}
                     digest = hashlib.sha256('\n'.join(sorted(keys)).encode('utf-8')).hexdigest()
                     state.page_hashes[url] = sorted(keys)
                     state.seen_pages.add(digest)

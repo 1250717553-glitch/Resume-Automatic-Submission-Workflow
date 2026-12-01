@@ -1,19 +1,18 @@
 # 智联招聘自动投递工作流（Zhilian Auto Apply Workflow）
 
-从一份简历出发，自动完成「检索岗位 → 规则+大模型双轮匹配 → 生成招呼语与定制简历 → 反造假校验 → 渲染简历长图」，
-最后**在你确认之后**逐条投递到智联招聘（zhaopin.com）。
+从简历出发，采集智联岗位快照并生成匹配报告、招呼语和可选的定制简历长图。快速模式用规则完成评分，深度模式对规则预筛的候选补充大模型分析。流水线结束后，可先演练投递计划，再用 `--yes` 执行站内在线简历申请或文字沟通。生成的 PNG 附件由用户核对并手动发送。
 
 > 本项目移植自 BOSS 直聘版 `Resume-Automatic-Submission-Workflow` 的架构，
 > 站点层（URL、选择器、解析器）按智联招聘重写；引擎层（LLM 客户端、配置、路径、提示词）与流水线语义保持一致。
 
 ---
 
-## 1. 它做了什么（十阶段）
+## 1. 流水线与独立投递入口
 
 ```
 parse      简历(pdf/docx/md/txt) → state/profile.json
 infer      profile → state/crawl_params.json（关键词/城市/筛选条件）
-crawl      智联搜索 → job_data/<ts>.csv（跨运行累积、去重）
+crawl      智联搜索 → job_data/<ts>.csv + state/crawl_summary.json（本轮快照）
 match      规则评分 → state/scored_jobs.json（tier1..tier4）
 deep       大模型逐岗语义分析 → intermediate/deep_results.json
 merge      合并候选池 → state/qualified_jobs.json（下游唯一入口）
@@ -23,7 +22,7 @@ render     简历长图 → deliver/#N-公司-职位/姓名-职位.png
 apply      【不在流水线内】浏览器投递，必须手动 --yes
 ```
 
-每个阶段的产物都落在同一个运行目录 `runs/<时间戳>/` 下，互可重跑：
+同一次工作使用 `runs/<时间戳>/` 保存运行产物。岗位 CSV 写入项目的 `job_data/`，本轮采集摘要保存确切文件路径。
 
 ```
 runs/2026-12-01_13-00-00/
@@ -37,10 +36,10 @@ runs/2026-12-01_13-00-00/
 
 ## 2. 安装
 
-要求：Windows / macOS / Linux，Python **3.12**。
+要求 Python **3.12**。使用浏览器采集、扫码登录和投递时还需安装 Chrome 或 Edge。
 
 ```bash
-cd Zhilian-Auto-Apply-Workflow
+cd zhilian
 python -m pip install -r requirements.txt
 ```
 
@@ -120,6 +119,8 @@ python scripts/stages/run_matcher.py --mode quick --profile runs/demo/state/prof
 
 匹配默认只读取本轮已完成采集的 CSV。需要复用历史数据时，给 `run_matcher.py` 显式传 `--csv 路径`。每轮采集默认重新核对当前岗位，轮内去重；仅增量采集可在采集参数中设置 `dedupe_history: true`。`max_pages` 默认 10，`--count` 限制每个关键词和城市组合实际写入的岗位数。历史投递仍由独立台账去重。
 
+评分优先使用平台提供的学历、经验和薪资字段，缺失时再从 JD 提取有明确依据的要求。地点支持多个期望城市和「全国」，并按现有江苏映射匹配省、地级市和对应县市。
+
 ### 路径 D：投递（必须人工确认）
 
 ```bash
@@ -127,6 +128,8 @@ python scripts/deliver/apply.py runs/2026-12-01_13-00-00           # 只看计�
 python scripts/deliver/apply.py runs/2026-12-01_13-00-00 --yes     # 真正投递
 python scripts/deliver/apply.py runs/2026-12-01_13-00-00 --yes --only 1,3-5
 ```
+
+在线简历申请有成功提示后，程序才会从「继续沟通」进入会话发送定制文字。若后续出现验证码或登录异常，已确认的申请会保留在台账中，当前批次停止。
 
 ---
 
@@ -150,7 +153,7 @@ python scripts/deliver/apply.py runs/2026-12-01_13-00-00 --yes --only 1,3-5
 | `llm_check --no-call` 退出 3 | 按提示设置 API key 环境变量，或写 `config/llm_config.json` |
 | crawl 报未登录 | 先跑 `python scripts/zhilian/auth.py`（或 `crawl_jobs.py` 的提示）扫码登录，`runs/chrome_user_data` 会持久化会话 |
 | 页面结构变了 / 抓到 0 条 | 用 `--dump-html out.html` 落现场，改 `scripts/zhilian/selectors.py`（每项都有多条候选） |
-| 出现验证码 | 程序会暂停并提示，人工过验证码后继续 |
+| 出现验证码 | 采集停止并保存诊断现场。投递在交互终端可等待人工处理，仍无法确认状态时停止本批 |
 | 渲染出的图中文变成方块 | 安装微软雅黑/黑体，或改 `scripts/deliver/render.py` 里的字体候选列表 |
 | 某阶段产物不想覆盖 | 去掉 `--force`；`qualified_jobs.json` 默认已存在不覆盖 |
 
@@ -172,7 +175,8 @@ python scripts/deliver/apply.py runs/2026-12-01_13-00-00 --yes --only 1,3-5
 PLAN.md                    执行方案（架构映射/分工/验收）
 README.md                  本文件
 docs/INTERFACES.md         模块间数据契约（先于代码）
-docs/architecture.md       十阶段数据流与目录树
+docs/architecture.md      数据流、模块职责与关键函数
+docs/lessons-learned.md   真实数据复核、修复方案与回归用例
 docs/zhilian-site-contract.md  智联站点契约（URL/选择器/字段来源/风险清单）
 docs/usage-cli.md          完整 CLI 参数与排错
 config/*.example.json      配置示例

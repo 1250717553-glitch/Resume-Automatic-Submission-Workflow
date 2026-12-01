@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import re
 import sys
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import requests
@@ -122,3 +123,36 @@ def test_missing_source_does_not_start_browser(tmp_path):
     with pytest.raises(ValueError, match='dump-html'):
         crawler.crawl({}, str(tmp_path / 'result.csv'), dry_run=True)
     assert not list(tmp_path.iterdir())
+
+
+def test_overlapping_page_still_collects_new_jobs(tmp_path, monkeypatch):
+    visited = []
+
+    class Page:
+        html = '<html></html>'
+
+        def get(self, url):
+            self.url = url
+            visited.append(int(parse_qs(urlsplit(url).query)['p'][0]))
+
+        def quit(self):
+            pass
+
+    def parse_page(html, page, url):
+        ids = (1, 2, 3, 4, 5) if visited[-1] == 1 else (1, 2, 3, 4, 6)
+        return [{'job_id': str(job_id), 'title': f'示例岗位 {job_id}'} for job_id in ids]
+
+    monkeypatch.setattr(crawler, 'open_browser', lambda *args, **kwargs: Page())
+    monkeypatch.setattr(crawler, 'check_login_status', lambda page: 'logged_in')
+    monkeypatch.setattr(crawler, '_parse_list', parse_page)
+    monkeypatch.setattr(crawler, '_detail', lambda *args: {})
+    monkeypatch.setattr(crawler, 'jitter_sleep', lambda *args: None)
+    params = {'keywords': ['Python'], 'cities': ['杭州'], 'max_pages': 2,
+              'state_path': str(tmp_path / 'state.json')}
+    out = tmp_path / 'jobs.csv'
+
+    summary = crawler.crawl(params, str(out), count_limit=6)
+
+    assert visited == [1, 2]
+    assert summary['written'] == 6
+    assert {job['job_id'] for job in crawler.read_job_csv(out)} == set('123456')

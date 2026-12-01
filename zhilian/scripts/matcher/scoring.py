@@ -156,31 +156,35 @@ _COUNTY_TO_CITY = {
 
 
 def _norm_area(text: str) -> str:
-    """把“江苏省/南京市/苏州工业园区/张家港市”压成可比较的市名或县名。"""
+    """移除行政区后缀，保留县市原有的粒度。"""
     name = str(text or '').strip()
-    for suffix in ('特别行政区', '自治区', '省', '市', '地区'):
+    for suffix in ('特别行政区', '自治区', '地区', '省', '市', '县', '区'):
         if name.endswith(suffix):
             name = name[:-len(suffix)]
-    return _COUNTY_TO_CITY.get(name, name)
+    return name
 
 
 def _location_factor(job: dict, profile: dict) -> tuple[float, str]:
     """地点匹配因子与理由。期望城市缺失时视为可接受（无法判断不误杀）。"""
-    expected = _norm_area((profile or {}).get('expected_city') or '')
+    preference = str((profile or {}).get('expected_city') or '')
+    expected_areas = [area for item in re.split(r'[,，、]', preference) if (area := _norm_area(item))]
     city = _norm_area(job.get('city') or '')
     district = _norm_area(job.get('district') or '')
-    if not expected or not (city or district):
+    if not expected_areas or not (city or district):
         return 1.0, '地点未提供(视为可接受)'
-    for name in (city, district):
-        if name and (expected in name or name in expected):
-            return 1.0, f'地点匹配({job.get("city") or name})'
-    province_cities = _PROVINCE_CITIES.get(expected.replace('省', ''), ())
-    for name in province_cities:
-        # 用子串而非等值："苏州工业园区"也要算苏州；县级市先映射到地级市再比。
-        if name in city or name in district or _COUNTY_TO_CITY.get(city) == name \
-                or _COUNTY_TO_CITY.get(district) == name:
-            return 1.0, f'地点匹配({expected}省-{job.get("city") or district})'
-    return 0.0, f'地点不符(期望{expected}, 岗位{job.get("city") or district})'
+    if '全国' in expected_areas:
+        return 1.0, '地点不限(全国)'
+    places = (city, district)
+    parent_cities = {_COUNTY_TO_CITY.get(place) for place in places}
+    label = job.get('city') or district
+    for expected in expected_areas:
+        if any(expected in place for place in places) or expected in parent_cities:
+            return 1.0, f'地点匹配({label})'
+        province_cities = _PROVINCE_CITIES.get(expected, ())
+        if any(name in parent_cities or any(name in place for place in places)
+               for name in province_cities):
+            return 1.0, f'地点匹配({expected}省-{label})'
+    return 0.0, f'地点不符(期望{"、".join(expected_areas)}, 岗位{label})'
 
 
 # ==================== 主评分 ====================
@@ -257,6 +261,8 @@ def score_job(job: dict, profile: dict, requirements: Optional[dict] = None) -> 
     if jd_exp is None:
         jd_exp = parse_exp_years(job.get('experience'))
     raw_user_exp = profile.get('experience_years')
+    if profile.get('experience_years_known') is False:
+        raw_user_exp = None
     user_exp = float(raw_user_exp or 0)
     exp_gap: Optional[float]   # None = 无法判断
     exp_fully_met = False

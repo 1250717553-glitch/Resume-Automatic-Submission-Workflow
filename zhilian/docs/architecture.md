@@ -29,8 +29,8 @@ flowchart TD
 | --- | --- | --- |
 | [`scripts/pipeline.py`](../scripts/pipeline.py) | 解析 `--from`、`--to`、匹配模式和模型覆盖。每个阶段以子进程运行，失败时停止后续阶段。 | 新运行在配置预检后分配目录。简历解析成功后更新 `LATEST.txt`，本次链路继续使用已分配目录。 |
 | [`scripts/stages/parse_resume.py`](../scripts/stages/parse_resume.py) 与 [`infer_params.py`](../scripts/stages/infer_params.py) | 读取 PDF、DOCX、Markdown 或文本，提取结构化档案并检查形状与日期，再推断城市、关键词和岗位参数。 | `state/resume_text.txt`、`profile.json`、`profile_validation.json`、`crawl_params.json`。模型失败时保留已有档案。 |
-| [`scripts/zhilian/`](../scripts/zhilian/) | 集中维护智联 URL、选择器、登录状态、列表及详情解析。`crawl_jobs.py` 把采集结果写成 CSV。 | 岗位表写入 `job_data/`，本轮摘要记录状态和输出文件。`--dry-run --dump-html` 可用本地样本解析。筛选字段和 `min_count` 目前用于计划展示。 |
-| [`scripts/matcher/`](../scripts/matcher/) 与 [`scripts/stages/run_matcher.py`](../scripts/stages/run_matcher.py) | 提取 JD 要求，按技能、学历、经验、薪资等规则评分。quick 输出候选池，deep 对通过规则门槛的前 N 岗位补充模型分析，再合并。 | 优先读取本轮已完成采集的文件；`--csv` 可以显式指定历史数据。输出评分分档、候选池、深度理由和离线 HTML 报告。 |
+| [`scripts/zhilian/`](../scripts/zhilian/) | 集中维护智联 URL、选择器、登录状态、列表及详情解析。采集生成当前快照，分页重叠时保留新岗位。 | `crawl_jobs.py` 将岗位写入 `job_data/`，本轮摘要记录状态和对应 CSV。`--dry-run --dump-html` 可用本地样本解析。筛选字段和 `min_count` 用于计划展示。 |
+| [`scripts/matcher/`](../scripts/matcher/) 与 [`scripts/stages/run_matcher.py`](../scripts/stages/run_matcher.py) | 优先使用平台的学历、经验和薪资字段，结合 JD 抽取要求。quick 输出评分，流水线将高分档转为候选池。deep 对通过规则门槛的前 N 岗位补充模型分析，再合并。 | 默认读取本轮已完成的采集，`--csv` 显式指定历史数据。输出评分分档、候选池、深度理由和离线 HTML 报告。 |
 | [`scripts/stages/gen_materials.py`](../scripts/stages/gen_materials.py) 与 [`scripts/deliver/`](../scripts/deliver/) | 支持模型招呼语、基于简历事实的本地模板和定制简历。输出岗位正文、优化建议、优化简历和可选长图。 | 按岗位序号生成文件。生成的招呼语和图片有摘要及岗位信息，图片另绑定原始定制简历摘要。 |
 | [`scripts/verify/`](../scripts/verify/) | 核查技术词、带单位的数字和交付文件。流水线先核查本轮文本，然后在渲染时检查新图片。 | `intermediate/verify_report.json` 保留核查范围、缺件和疑点。CLI 支持按文件或单岗位复核。 |
 | [`scripts/deliver/apply.py`](../scripts/deliver/apply.py) 与 [`apply_guard.py`](../scripts/deliver/apply_guard.py) | 按序号或公司生成预览。执行前校验智联岗位 URL、登录、候选池摘要和实际文件，持锁检查并登记岗位。 | `.state/sent_ledger.json` 跨轮去重。`state/apply_log.json` 记录本轮已确认、失败、受阻和待核对结果。 |
@@ -41,7 +41,9 @@ flowchart TD
 | 要检查的行为 | 代码位置 |
 | --- | --- |
 | 运行阶段、模型预检和 `LATEST.txt` 更新 | `scripts/pipeline.py` 的 `resolve_range()`、`precheck_llm()` 和 `main()` |
+| 分页去重和采集快照 | `scripts/zhilian/crawler.py` 的 `crawl()`，`scripts/stages/crawl_jobs.py` 的 `main()` |
 | 本轮采集数据选取和深度分析合并 | `scripts/stages/run_matcher.py` 的 `load_run_jobs()` 和 `do_merge()` |
+| 学历、经验、薪资与地点评分 | `scripts/matcher/requirements.py` 的 `extract_requirements()`，`scripts/matcher/scoring.py` 的 `score_job()` 和 `_location_factor()` |
 | 逐岗材料身份与图片来源 | `scripts/deliver/material_index.py` 的 `resolve_material()`、`material_digest()` 和 `image_matches()` |
 | 文本核查及 PNG 生成 | `scripts/verify/verify_no_fabrication.py` 的 `main()`，`scripts/deliver/render.py` 的 `load_fonts()` 和 `render_profile()` |
 | 登录确认、在线简历、招呼语回读 | `scripts/zhilian/login_state.py` 的 `detect_login_state()`，`scripts/deliver/apply.py` 的 `_open_checked_job()`、`_deliver_one()` 和 `_send_greeting()` |
@@ -74,6 +76,6 @@ job_data/                   跨运行岗位 CSV
 
 ## 投递状态与验证边界
 
-投递复用 `state/crawl_params.json` 指定的 Chrome 用户目录。详情页有申请入口时先提交在线简历，回读成功提示后才通过「继续沟通」发送定制招呼语。只有申请入口缺失时才考虑直接 IM。已登记的 `pending`、会话中断或未确认结果会阻止自动重复操作。本地附件保留在交付目录，日志用 `attachment_status` 记录是否需要手动发送。
+投递复用 `state/crawl_params.json` 指定的 Chrome 用户目录。详情页有申请入口时，先确认在线简历已选中再提交。如果打开入口就出现成功提示，直接按已投递处理。申请成功后才通过「继续沟通」发送定制招呼语。只有申请入口缺失时才考虑直接 IM。若申请已确认、沟通受阻，保留 `applied` 并停止批次。已登记的 `pending`、会话中断或未确认结果会阻止自动重复操作。本地附件保留在交付目录，日志用 `attachment_status` 记录是否需要手动发送。
 
 GitHub CI 和本地测试使用合成岗位、离线页面以及本地假模型服务。真实智联账号的登录态、投递弹窗、会话和附件送达行为由 [站点契约](zhilian-site-contract.md) 记录证据等级。

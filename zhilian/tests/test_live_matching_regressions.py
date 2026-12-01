@@ -71,3 +71,17 @@ def test_city_outside_province_still_rejected():
     # "苏州工业园区"这类复合名也要能命中
     assert _location_factor({'city': '苏州工业园区', 'district': ''},
                             {'expected_city': '江苏'})[0] == 1.0
+
+
+def test_county_preference_does_not_match_other_counties_in_same_city():
+    profile = {'expected_city': '昆山市'}
+    assert _location_factor({'city': '苏州', 'district': '张家港市'}, profile)[0] == 0.0
+    assert _location_factor({'city': '苏州', 'district': '昆山市'}, profile)[0] == 1.0
+    assert _location_factor({'city': '昆山市'}, {'expected_city': '苏州'})[0] == 1.0
+
+
+def test_multiple_and_nationwide_location_preferences():
+    job = {'city': '张家港', 'district': ''}
+    assert _location_factor(job, {'expected_city': '南京、苏州'})[0] == 1.0
+    assert _location_factor(job, {'expected_city': '南京，杭州'})[0] == 0.0
+    assert _location_factor(job, {'expected_city': '全国'})[0] == 1.0

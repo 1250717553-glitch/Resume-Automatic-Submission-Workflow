@@ -31,8 +31,12 @@ _DEGREE_LEVELS = [
     ('初中', 1),
 ]
 
-# "不限"类文案 → 无门槛。
-_DEGREE_UNLIMITED = ('不限', '无要求', '不要求', '学历不限', '不限学历')
+def _degree_is_unlimited(text: str) -> bool:
+    # 整段 JD 中的「专业不限」和「性别不限」与学历无关。
+    return text in ('不限', '无要求', '不要求') or bool(re.search(
+        r'学历(?:要求)?\s*[：:]?\s*(?:不限|无要求|不要求)|(?:不限|不要求)\s*学历',
+        text,
+    ))
 
 
 def parse_degree_level(text: Any, default: int = 0) -> int:
@@ -48,7 +52,7 @@ def parse_degree_level(text: Any, default: int = 0) -> int:
     s = str(text).strip().lower()
     if not s:
         return 0
-    if any(u in s for u in _DEGREE_UNLIMITED):
+    if _degree_is_unlimited(s):
         return 0
     matched = [level for name, level in _DEGREE_LEVELS if name in s]
     if matched:
@@ -61,14 +65,11 @@ def parse_degree_level(text: Any, default: int = 0) -> int:
 # ---------------------------------------------------------------------------
 
 # 无年限门槛的经验文案（命中即视为"经验不限"，gap=0）。
-# 只保留明确的"不限"说法；'相关经验/有经验' 这类弱短语不再算不限，
-# 否则 "3年以上相关经验" 会被误判成 0 年门槛。
-_EXP_UNLIMITED = (
-    '应届', '经验不限', '不限经验', '1年以内', '1年以下', '在校', '在校生',
-    '无经验', '无需经验',
+_EXP_UNLIMITED = re.compile(
+    r'经验\s*(?:不限|无要求)|不限\s*经验|无需(?:工作)?经验|'
+    r'(?:可接受|欢迎)应届|(?<![\d.])1\s*年(?:以内|以下)'
 )
-# 整个字段就等于这个值时视为不限（避免整段 JD 的 "学历不限" 被当初经验不限）。
-_EXP_UNLIMITED_EXACT = ('不限', '经验不限', '不限经验', '应届', '应届生', '在校', '在校生')
+_EXP_UNLIMITED_EXACT = ('不限', '应届', '应届生', '在校', '在校生', '无经验')
 
 
 def parse_exp_years(text: Any) -> Optional[float]:
@@ -82,14 +83,11 @@ def parse_exp_years(text: Any) -> Optional[float]:
     s = str(text).strip()
     if not s:
         return None
-    if s in _EXP_UNLIMITED_EXACT:
-        return 0.0
-    if any(t in s for t in _EXP_UNLIMITED):
+    if s in _EXP_UNLIMITED_EXACT or _EXP_UNLIMITED.search(s):
         return 0.0
 
-    # JD 里常见 "2.3年以上水处理经验"，真实含义是列表序号 2 + 正文 "3年以上"。
-    # 只剥离开头、且其正后方就是 "...年" 的序号，避免把 "1.5-2.5年" 剥成 "5-2.5年"。
-    s = re.sub(r'(?m)^\s*\d{1,2}\s*[.、．)]\s*(?=\d+(?:\.\d+)?\s*年)', '', s)
+    # 仅去掉明确的列表标记。紧贴数字的「2.5年」保留小数。
+    s = re.sub(r'(?m)^[ \t]*\d{1,2}[ \t]*(?:[、．)]|\.[ \t]+)[ \t]*', '', s)
 
     # "3-5年" / "3~5 年" / "1.5-2.5年" —— 取两端中的较小值。
     # 日期/年份区间（如“2024-2025年”）不是经验门槛，继续寻找后续候选。
@@ -119,76 +117,57 @@ def parse_exp_years(text: Any) -> Optional[float]:
 
 _WORKDAYS_PER_MONTH = 21.75
 # 单位 → 千元倍率
-_SALARY_UNITS = {'万': 10.0, '千': 1.0, 'k': 1.0, '元': 0.001, None: 1.0}
+_SALARY_UNITS = {'万元': 10.0, '万': 10.0, '千元': 1.0, '千': 1.0, 'k': 1.0, '元': 0.001, None: 1.0}
+_SALARY_PERIODS = {
+    '年': 1 / 12, '年薪': 1 / 12,
+    '日': _WORKDAYS_PER_MONTH, '天': _WORKDAYS_PER_MONTH, '日薪': _WORKDAYS_PER_MONTH,
+    '时': _WORKDAYS_PER_MONTH * 8, '小时': _WORKDAYS_PER_MONTH * 8, '时薪': _WORKDAYS_PER_MONTH * 8,
+}
+_SALARY_NUMBER = r'\d+(?:\.\d+)?'
+_SALARY_UNIT = r'万元|千元|万|千|元|k(?![a-z])'
+_SALARY_RE = re.compile(
+    rf'(?<![\d.])(?:(?P<label>[年月日时]薪|薪资(?:范围)?|薪酬|工资|待遇)[ \t]*[：:]?[ \t]*)?'
+    rf'(?P<first>{_SALARY_NUMBER})(?:[ \t]*(?P<first_unit>{_SALARY_UNIT}))?'
+    rf'(?:[ \t]*[-~～–—至][ \t]*(?P<second>{_SALARY_NUMBER})(?:[ \t]*(?P<second_unit>{_SALARY_UNIT}))?)?'
+    r'(?:[ \t]*(?:[/／]|每)[ \t]*(?P<period>小时|月|年|日|天|时))?'
+)
 
 
-def parse_salary(text: Any) -> tuple[int, int]:
+def parse_salary(text: Any, *, from_jd: bool = False) -> tuple[int, int]:
     """薪资文本 → (min_k, max_k)，单位"月薪千元"；无法解析 / 面议返回 (0, 0)。
 
     支持：'15-25K'、'20K'、'1-2万'、'1.5万'、'8千-1.2万'、'200-300元/天'、
     '年薪20-30万'、'15-25K·13薪'、'面议'。
+    JD 中优先查找薪资标签或计薪周期，仍接受单独的金额及 K 格式。
     """
-    if not text:
-        return 0, 0
-    s = str(text).lower().replace('ｋ', 'k')
-    if '面议' in s or '面谈' in s:
-        return 0, 0
-    # 去掉 '·13薪' 这类年终倍数后缀，避免把 13 当成薪资数值
+    s = str(text or '').strip().lower().replace('ｋ', 'k')
     s = re.sub(r'[·•․,，、\s]*\d+\s*薪', '', s)
-
-    # 计薪周期只看金额前缀；JD 附带“工作经验3年”时不可误作年薪。
-    if re.search(r'年薪', s):
-        months = 12.0
-    elif '日薪' in s or '元/天' in s or '元/日' in s:
-        months = 1 / _WORKDAYS_PER_MONTH
-    elif '时薪' in s or '元/时' in s or '元/小时' in s:
-        months = 1 / (_WORKDAYS_PER_MONTH * 8)
-    else:
-        months = 1.0
-
-    pairs: list[tuple[float, Optional[str]]] = []
-    for part in re.split(r'[-~～至]', s, maxsplit=1):
-        m = re.search(r'(\d+(?:\.\d+)?)\s*(万|千|k|元)?', part)
-        if m:
-            pairs.append((float(m.group(1)), m.group(2)))
-    if not pairs:
+    match = None
+    for candidate in _SALARY_RE.finditer(s):
+        units = (candidate['first_unit'], candidate['second_unit'])
+        if candidate['label'] or candidate['period']:
+            match = candidate
+            break
+        whole_field = candidate.span() == (0, len(s))
+        if from_jd:
+            eligible = 'k' in units or (whole_field and any(units))
+        else:
+            eligible = whole_field or any(units)
+        if match is None and eligible:
+            match = candidate
+    if match is None:
         return 0, 0
 
-    # 年薪范围通常是“20-30万”；分母按区间单位判断，避免“20-30万/年”
-    # 及 JD 里的“工作经验3年”触发错误年化。
-    annual = '年薪' in s or ('年' in s and any(unit == '万' for _, unit in pairs))
-    if annual:
-        months = 12.0
-    # 缺省单位时沿用另一端的单位（'15-25K' 左端无单位；'8千-1.2万' 两端不同）
-    fallback = next((u for _, u in pairs if u), None)
-    values = [v * _SALARY_UNITS[u or fallback] / months for v, u in pairs]
-
-    low = round(min(values))
-    high = round(max(values))
+    first_unit, second_unit = match['first_unit'], match['second_unit']
+    factor = _SALARY_PERIODS.get(match['period'] or match['label'], 1.0)
+    first = float(match['first']) * _SALARY_UNITS[first_unit or second_unit] * factor
+    second = first
+    if match['second']:
+        second = float(match['second']) * _SALARY_UNITS[second_unit or first_unit] * factor
+    low, high = round(min(first, second)), round(max(first, second))
     if high <= 0 or high > 1000:   # 越界基本是单位判断错了，按解析失败处理
         return 0, 0
     return max(low, 1), high
-
-
-# 薪资片段定位：JD 是一大段文本，直接把整段丢给 parse_salary 会被"3-5年"里的
-# 数字和"年"字带偏（被当成年薪、把 3/5 当金额）。先在原文里切出带单位的金额片段，
-# 再交给 parse_salary，抽取才稳。
-_SALARY_UNIT = r'(?:k|K|ｋ|千|万|元)'
-_SALARY_CORE = rf'\d+(?:\.\d+)?\s*(?:[-~～至]\s*\d+(?:\.\d+)?)?\s*{_SALARY_UNIT}'
-_SALARY_RE = re.compile(r'(年薪|月薪|日薪|时薪)?\s*(' + _SALARY_CORE + r')(?:\s*[·•]\s*\d+\s*薪)?')
-
-
-def _locate_salary_text(text: str) -> str:
-    """从 JD 原文中切出"带金额单位"的片段（含可选的月薪/年薪前缀）。
-
-    找不到带单位的金额就返回空串，交给调用方决定（可能是"面议"或根本没写）。
-    """
-    if not text:
-        return ''
-    m = _SALARY_RE.search(text)
-    if not m:
-        return ''
-    return (m.group(1) or '') + m.group(2)
 
 
 # ---------------------------------------------------------------------------
@@ -360,18 +339,18 @@ def extract_requirements(detail_jd: Any, profile: Optional[dict] = None,
     low = text.lower()
 
     # ---- 规则抽取：结构化字段优先，JD 文本兜底 ----
-    degree_level = parse_degree_level(job_degree or text)
-    degree_is_unlimited = any(u in (job_degree + text) for u in _DEGREE_UNLIMITED)
+    degree_level = parse_degree_level(job_degree, default=-1) if job_degree else -1
+    degree_text = job_degree
+    if degree_level < 0:
+        degree_text = text
+        degree_level = parse_degree_level(text)
+    degree_is_unlimited = _degree_is_unlimited(degree_text)
     exp_years = parse_exp_years(job_exp) if job_exp else parse_exp_years(text)
     if exp_years is None and job_exp:
         exp_years = parse_exp_years(text)
-    if job_salary:
-        salary_min, salary_max = parse_salary(job_salary)
-    else:
-        salary_min, salary_max = 0, 0
-    # 结构化薪资是"面议/缺失"时，才允许用 JD 里带单位的金额片段补。
+    salary_min, salary_max = parse_salary(job_salary)
     if salary_max == 0 and text:
-        salary_min, salary_max = parse_salary(_locate_salary_text(text))
+        salary_min, salary_max = parse_salary(text, from_jd=True)
     skills = _extract_skills(low, profile)
     gates = _extract_gates(text)
 

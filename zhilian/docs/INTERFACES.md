@@ -57,6 +57,7 @@ def sent_ledger_path() -> str               # .state/sent_ledger.json
   "degree": "本科", "school": "", "major": "",
   "graduation_year": 2026,
   "experience_years": 2.0,
+  "experience_years_known": true,
   "current_title": "后端开发",
   "expected_salary": "15-25K",
   "expected_city": "杭州",
@@ -69,7 +70,7 @@ def sent_ledger_path() -> str               # .state/sent_ledger.json
 }
 ```
 
-缺失字段用空串/空数组/0，不写 null。`experience_years` 为 float 年。
+缺失字段用空串、空数组或 0。`experience_years` 为浮点年数。`experience_years_known` 是可选布尔值，标明年限是否有依据。旧档案可以继续使用，也可从原简历重新解析获得该标记。
 
 ## 3. `crawl_params.json`（infer_params.py 产出）
 
@@ -86,7 +87,7 @@ def sent_ledger_path() -> str               # .state/sent_ledger.json
 }
 ```
 
-`match_mode` 只能是 `quick|deep`；`count_per_keyword` 0 = 不限；`min_count` 用于 crawl 后门槛。
+`match_mode` 支持 `quick|deep`。`count_per_keyword` 为 0 时取消每个关键词和城市组合的岗位数上限。`max_pages` 缺省为 10。`dedupe_history: true` 启用跨文件增量去重。`min_count` 和 `filters` 目前仅在采集计划中展示。
 
 ## 4. 岗位 CSV（crawl_jobs.py 写入 `job_data/<ts>.csv`）
 

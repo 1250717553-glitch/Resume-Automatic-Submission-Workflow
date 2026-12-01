@@ -110,7 +110,9 @@ python scripts/stages/crawl_jobs.py --params <crawl_params.json> --run-dir <run_
 - 输出 `job_data/<ts>.csv`（UTF-8-SIG，列见 `JOB_FIELDS`）与 `state/crawl_summary.json`。
 - `--dry-run`：只解析、不写盘、不启浏览器（可配合 `--dump-html` 用本地样本验证解析器）。
 - 未登录：打印登录指引并退出 1（先跑 `python scripts/zhilian/auth.py`）。
-- 验证码：暂停并提示人工处理。
+- 每个关键词和城市组合默认最多 10 页，可用 `max_pages` 调整。`--count 0` 取消岗位数上限，仍受页数限制。后页与前页部分重叠时保留新岗位。
+- 默认生成本轮采集快照。设置 `dedupe_history: true` 可按历史 CSV 做增量采集。
+- 采集遇到验证码会保存诊断页面并退出 1。
 
 ---
 
@@ -118,7 +120,7 @@ python scripts/stages/crawl_jobs.py --params <crawl_params.json> --run-dir <run_
 
 ```
 python scripts/stages/run_matcher.py --mode quick|deep [--merge]
-        --profile <profile.json> --output-dir <run_dir> [--top N]
+        --profile <profile.json> --output-dir <run_dir> [--top N] [--csv PATH] [--dry-run]
 ```
 
 | 用法 | 产物 |
@@ -126,6 +128,8 @@ python scripts/stages/run_matcher.py --mode quick|deep [--merge]
 | `--mode quick` | `state/scored_jobs.json`（tier1..tier4 + meta）与 `deliver/matching_report.html` |
 | `--mode deep` | `intermediate/deep_candidates.json`（前 N 名） |
 | `--mode deep --merge` | 合并 `intermediate/deep_results.json` → `state/qualified_jobs.json` |
+
+普通评分读取本轮已完成的采集。要复用历史 CSV 时传 `--csv PATH`。缺少本轮采集摘要且未指定 CSV 时，评分退出 2。旧档案中含糊的工作年限可用 `--from parse --force` 配合原简历重新解析。
 
 `qualified_jobs.json` 是**下游唯一入口**，顺序即 1-based 序号；已存在且未加 `--force` 不覆盖。
 
@@ -209,7 +213,7 @@ python scripts/deliver/apply.py <run_dir> [--yes] [--only 1,3-5 | --company 公�
 - **带 `--yes`**：核对岗位、登录和当前材料，持锁登记后执行申请或 IM。申请已确认但招呼语仍待核对时记为 `applied`，退出 3。
 - `--image` 指定供人工核对的图片，`--no-image` 从计划移除图片。当前投递支持站内简历和文字招呼语。计划包含图片且已完成站内动作时，图片记为 `not_sent`，退出 3，便于继续处理附件。
 - 去重：`.state/sent_ledger.json` 按岗位详情标识和公司、职位进行查重，检查和登记共用同一把锁。
-- 安全验证和登录异常会阻止后续动作，已登记的结果需要核对。
+- 安全验证和登录异常会阻止后续动作，批次退出 4。在线简历申请已确认、后续沟通遇到安全验证时，台账仍保留 `applied`。
 
 ---
 
