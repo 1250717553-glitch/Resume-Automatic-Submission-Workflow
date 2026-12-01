@@ -32,7 +32,11 @@ def main(argv=None):
                 'cities': params.get('cities') or [],
                 'count_limit': args.count if args.count is not None else params.get('count_per_keyword'),
                 'max_pages': params.get('max_pages'),
-                'note': '不会启动浏览器；真实抓取需要登录态，提供 --dump-html 可离线解析',
+                'min_count': params.get('min_count'),
+                'filters': params.get('filters') or {},
+                'unsupported': [key for key in ('filters', 'min_count') if params.get(key)] or [],
+                'note': '不会启动浏览器；真实抓取需要登录态，提供 --dump-html 可离线解析；'
+                        'filters/min_count 当前仅报告，未在服务端搜索生效',
             }, ensure_ascii=False, indent=2))
             return 0
         params['run_dir'] = str(Path(args.run_dir).resolve())

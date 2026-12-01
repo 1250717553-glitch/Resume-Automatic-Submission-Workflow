@@ -15,7 +15,7 @@ from paths import (qualified_jobs_path, profile_path, resume_text_path, material
 from deliver import apply_guard
 from zhilian import selectors
 from zhilian.parsers import normalize_link
-from deliver.material_index import marker_matches, resolve_material
+from deliver.material_index import material_digest, marker_matches, resolve_material
 
 MAX_APPLICATIONS = 50
 INTERVAL_SECONDS = (3, 5)
@@ -50,25 +50,41 @@ def _greeting(run_dir, index, job=None):
     return matches[0].read_text(encoding='utf-8').strip() if matches else ''
 
 
-def build_plan(run_dir, jobs, indexes, person, want_image, shared_image=None, shared_greeting=None) -> list[dict]:
+def _job_links(job: dict) -> list[str]:
+    """一岗多链接：主 link + links[] 去重保序；批量岗位按每条链接各出一行。"""
+    raw = [job.get('link')]
+    extra = job.get('links')
+    if isinstance(extra, list):
+        raw.extend(extra)
+    seen, links = set(), []
+    for value in raw:
+        link = normalize_link(str(value or '').strip())
+        if link and link not in seen:
+            seen.add(link)
+            links.append(link)
+    return links
+
+
+def build_plan(run_dir, jobs, indexes, person, want_image, shared_image=None, shared_greeting=None,
+               sort_by: str = 'index') -> list[dict]:
+    if sort_by not in ('index', 'score'):
+        raise ValueError('sort_by 只能是 index 或 score')
     plan = []
-    for index in indexes:
+    ordered = sorted(indexes, key=lambda i: -int(jobs[i - 1].get('score') or 0) if sort_by == 'score' else i)
+    for index in ordered:
         if not 1 <= index <= len(jobs):
             raise ValueError(f'序号超出范围：{index}')
         job = jobs[index - 1]
-        link = normalize_link(str(job.get('link') or '').strip())
         greeting = str(shared_greeting).strip() if shared_greeting is not None else _greeting(run_dir, index, job)
-        skip, reasons = False, []
-        if not link:
-            skip = True
-            reasons.append('无 link，无法打开岗位')
-        duplicate, reason = apply_guard.should_skip(link, job.get('company') or '')
-        if duplicate:
-            skip = True
-            reasons.append(reason)
+        digest = material_digest(run_dir, job, index=index)
+        links = _job_links(job)
+        skip_base, reasons_base = False, []
+        if not links:
+            skip_base = True
+            reasons_base.append('无 link，无法打开岗位')
         if not greeting:
-            skip = True
-            reasons.append('缺招呼语，请生成材料或指定 --greeting')
+            skip_base = True
+            reasons_base.append('缺招呼语，请生成材料或指定 --greeting')
         image = ''
         if want_image:
             candidates = ([Path(shared_image).expanduser().resolve()] if shared_image
@@ -77,10 +93,19 @@ def build_plan(run_dir, jobs, indexes, person, want_image, shared_image=None, sh
                 candidates.sort(key=lambda p: not p.name.startswith(str(person) + '-'))
             image = next((str(p.resolve()) for p in candidates if p.is_file() and p.stat().st_size), '')
             if not image:
-                reasons.append('未找到简历图，将不带图片投递（不跳过）')
-        plan.append({'index': index, 'company': str(job.get('company') or ''),
-                     'title': str(job.get('title') or ''), 'link': link, 'greeting': greeting,
-                     'image': image, 'skip': skip, 'skip_reason': '；'.join(reasons)})
+                reasons_base.append('未找到简历图，将不带图片投递（不跳过）')
+        for link in links or ['']:
+            skip, reasons = skip_base, list(reasons_base)
+            if link:
+                duplicate, reason = apply_guard.should_skip(link, job.get('company') or '')
+                if duplicate:
+                    skip = True
+                    reasons.append(reason)
+            plan.append({'index': index, 'company': str(job.get('company') or ''),
+                         'title': str(job.get('title') or ''), 'link': link, 'greeting': greeting,
+                         'image': image, 'skip': skip, 'skip_reason': '；'.join(reasons),
+                         'salary': str(job.get('salary') or ''), 'score': job.get('score'),
+                         'digest': digest})
     return plan
 
 
@@ -91,10 +116,12 @@ def _group(name):
 
 
 def print_plan(plan):
-    print('序号 | 公司 | 岗位 | 招呼语前15字 | 图片 | 状态/跳过原因')
+    print('序号 | 公司 | 岗位 | 薪资 | 分数 | 招呼语前15字 | 图片 | 状态/跳过原因')
     for item in plan:
         preview = ' '.join(item['greeting'].split())[:15]
-        print(f'#{item["index"]} | {item["company"]} | {item["title"]} | {preview} | {item["image"] or "无"} | {"跳过" if item["skip"] else "待投"} {item["skip_reason"]}')
+        print(f'#{item["index"]} | {item["company"]} | {item["title"]} | {item["salary"] or "面议"} | '
+              f'{item["score"] if item["score"] is not None else "-"} | {preview} | {item["image"] or "无"} | '
+              f'{"跳过" if item["skip"] else "待投"} {item["skip_reason"]}')
     print('拟执行元素（均来自 zhilian.selectors；登录态流程待联机验证）：')
     for name in ('apply_button', 'online_resume', 'submit_button', 'chat_button', 'chat_input', 'send_button', 'upload_input', 'applied_flag', 'sent_message', 'captcha_flag'):
         print(f'  {name}: {_group(name) or "未配置，不能执行该步"}')
@@ -253,7 +280,7 @@ def _parse_indexes(spec, total):
 def _execute(plan, jobs, run_dir, headless):
     # 惰性导入严格放在 --yes 分支；帮助和演练不会加载 DrissionPage。
     from DrissionPage import ChromiumPage, ChromiumOptions
-    from zhilian.crawler import check_login_status
+    from zhilian.login_state import detect_login_state
     options = ChromiumOptions()
     options.set_user_data_path(str(Path(RUNS_DIR) / 'chrome_user_data'))
     if headless:
@@ -261,9 +288,10 @@ def _execute(plan, jobs, run_dir, headless):
     page = ChromiumPage(options)
     results = []
     halted = False
-    state = check_login_status(page)
-    if state in ('captcha', 'need_login'):
-        reason = '验证码拦截' if state == 'captcha' else '登录态失效'
+    state = detect_login_state(page)
+    if state in ('captcha', 'need_login', 'unknown'):
+        reason = {'captcha': '验证码拦截', 'need_login': '登录态失效',
+                  'unknown': '登录态无法确认（需人工核对）'}[state]
         for item in plan:
             results.append({**item, 'status': 'blocked', 'note': reason})
         print(f'汇总：blocked={len(plan)}（{reason}，未执行任何投递）')
@@ -276,6 +304,12 @@ def _execute(plan, jobs, run_dir, headless):
                 continue
             if halted:
                 results.append({**item, 'status': 'skipped', 'note': '验证码导致整批停止'})
+                continue
+            # 确认后材料被改/重渲染：摘要不一致就停下，不发送未核对的内容。
+            now_digest = material_digest(run_dir, jobs[item['index'] - 1], index=item['index'])
+            if item.get('digest') and now_digest != item['digest']:
+                results.append({**item, 'status': 'blocked',
+                                'note': '材料在计划确认后发生变化（重渲染/手改），请重新演练核对'})
                 continue
             # 每条前重读台账，防同批后续公司和岗位重复发送。
             duplicate, reason = apply_guard.should_skip(item['link'], item['company'])
@@ -324,6 +358,8 @@ def main(argv=None) -> int:
     parser.add_argument('--greeting', help='所有岗位共享招呼语')
     parser.add_argument('--no-image', action='store_true')
     parser.add_argument('--headless', action='store_true')
+    parser.add_argument('--sort', choices=('index', 'score'), default='index',
+                        help='计划顺序：默认按序号，score=按匹配分从高到低')
     args = parser.parse_args(argv)
     if args.image:
         shared = Path(args.image).expanduser()
@@ -346,7 +382,8 @@ def main(argv=None) -> int:
             indexes = sorted(selected)
         profile_file = Path(profile_path(root))
         profile = json.loads(profile_file.read_text(encoding='utf-8')) if profile_file.exists() else {}
-        plan = build_plan(root, jobs, indexes, profile.get('name', ''), not args.no_image, args.image, args.greeting)
+        plan = build_plan(root, jobs, indexes, profile.get('name', ''), not args.no_image, args.image, args.greeting,
+                          sort_by=args.sort)
         resume = Path(resume_text_path(root))
         evidence = resume.read_text(encoding='utf-8') if resume.exists() else ''
         facts = json.dumps(profile, ensure_ascii=False)

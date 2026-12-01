@@ -75,6 +75,10 @@ def main(argv=None):
             greeting = folder / f'greeting_{index}_{company}.txt'
             resume = folder / f'resume_{index}_{company}.json'
             # 两种材料各自尝试，单种失败不丢掉另一种成果。
+            fact_sentences = [item.get('description', '') for item in profile['work_experience']]
+            for item in profile['projects']:
+                fact_sentences.extend([item.get('description', ''), *item.get('highlights', [])])
+            fact_sentences = [part.strip() for fact in fact_sentences for part in re.split(r'[。；;\n]', fact) if part.strip()]
             if args.greeting_mode != 'skip' and (args.force or not greeting.exists()):
                 try:
                     if args.greeting_mode == 'default':
@@ -104,7 +108,7 @@ def main(argv=None):
                         if len(text) < 60:
                             text += '也可以结合简历中的具体工作和项目经历展开交流。'
                     else:
-                        prompt = prompt_template('greeting.st', profile=profile, job=job, resume_text=raw)
+                        prompt = prompt_template('greeting.st', profile=profile, job=job, resume_text=raw, facts=fact_sentences)
                         value = chat_json(prompt + '\n' + RULE + '\n请使用 JSON 对象 {"greeting":"招呼语全文"} 返回。', stage='greeting', run_dir=args.run_dir)
                         text = value.get('greeting') if isinstance(value, dict) else value
                         if not isinstance(text, str) or not text.strip():

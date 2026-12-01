@@ -27,6 +27,8 @@ class ConfigError(Exception):
 
 def detect_provider(base_url, model=''):
     url = base_url.lower()
+    if 'deepseek' in url or 'deepseek' in model.lower():
+        return 'deepseek'
     if 'anthropic' in url or url.rstrip('/').endswith('/messages'):
         return 'anthropic'
     if 'openai' in url or url.rstrip('/').endswith('/chat/completions'):
@@ -70,7 +72,7 @@ class LLMConfig:
 
     def require_key(self):
         if not self.api_key.strip():
-            fallback = 'ANTHROPIC_API_KEY' if self.provider == 'anthropic' else 'OPENAI_API_KEY'
+            fallback = {'anthropic': 'ANTHROPIC_API_KEY', 'deepseek': 'DEEPSEEK_API_KEY'}.get(self.provider, 'OPENAI_API_KEY')
             raise ConfigError(f'缺少 API key：请设置环境变量 ZHAOPIN_LLM_API_KEY（或 {fallback}），或在配置文件设置 api_key，或传 --api-key。')
         return self
 
@@ -165,14 +167,23 @@ def resolve(stage=None, config_path=None, env=None, warnings_out=None, **overrid
     provider = values.get('provider') or detect_provider(hint_url, hint_model)
     if not values.get('provider') and not hint_url and not hint_model and env.get('ANTHROPIC_API_KEY') and not env.get('OPENAI_API_KEY'):
         provider = 'anthropic'
-    if provider not in ('openai', 'anthropic'):
-        raise ConfigError('provider/protocol 只能是 openai 或 anthropic')
+    if provider not in ('openai', 'anthropic', 'deepseek'):
+        raise ConfigError('provider/protocol 只能是 openai、anthropic 或 deepseek')
     values['provider'] = provider
-    if 'base_url' not in values and provider == 'anthropic':
-        values['base_url'] = 'https://api.anthropic.com'
-    if 'model' not in values and provider == 'anthropic':
-        values['model'] = 'claude-sonnet-4-5'
-    keys = ('ZHAOPIN_LLM_API_KEY', 'LLM_API_KEY') + (('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN') if provider == 'anthropic' else ('OPENAI_API_KEY',))
+    defaults = {
+        'anthropic': ('https://api.anthropic.com', 'claude-sonnet-4-6'),
+        'openai': ('', 'gpt-5.2'),
+        'deepseek': ('https://api.deepseek.com/v1', 'deepseek-chat'),
+    }
+    default_url, default_model = defaults[provider]
+    if 'base_url' not in values and default_url:
+        values['base_url'] = default_url
+    if 'model' not in values and default_model:
+        values['model'] = default_model
+    keys = ('ZHAOPIN_LLM_API_KEY', 'LLM_API_KEY') + {
+        'anthropic': ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'),
+        'deepseek': ('DEEPSEEK_API_KEY',),
+    }.get(provider, ('OPENAI_API_KEY',))
     for name in keys:
         if env.get(name, '').strip():
             apply({'api_key': env[name]}, f'env:{name}')

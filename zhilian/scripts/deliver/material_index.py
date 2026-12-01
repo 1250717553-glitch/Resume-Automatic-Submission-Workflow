@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -108,16 +109,37 @@ def resolve_material(run_dir, job: dict, kind: str, index: int | None = None) ->
     return path
 
 
+def material_digest(run_dir, job: dict, index: int | None = None) -> str:
+    """本次将发送材料的内容摘要（招呼语 + 简历材料）；缺件也纳入摘要。"""
+    parts = []
+    for kind in ('greeting', 'resume'):
+        path = resolve_material(run_dir, job, kind, index=index)
+        if path is None or not Path(path).is_file():
+            parts.append(f'{kind}:missing')
+            continue
+        parts.append(f'{kind}:{hashlib.sha256(Path(path).read_bytes()).hexdigest()}')
+    return hashlib.sha256('|'.join(parts).encode('utf-8')).hexdigest()
+
+
 def write_job_marker(run_dir, index: int, job: dict) -> Path:
-    """在岗位投递目录写下身份标记，供投递端核对图片/材料归属。"""
+    """在岗位投递目录写下身份标记与材料摘要，供投递端在动作前核对。"""
     from deliver.write_application_md import job_directory
     folder = Path(job_directory(run_dir, index, job))
     folder.mkdir(parents=True, exist_ok=True)
     marker = folder / 'job_id.txt'
     marker.write_text(str(job.get('job_id') or '') + '\n' + _link(job.get('link')) + '\n'
-                      + str(job.get('title') or '') + '\n' + str(job.get('company') or '') + '\n',
+                      + str(job.get('title') or '') + '\n' + str(job.get('company') or '') + '\n'
+                      + material_digest(run_dir, job, index=index) + '\n',
                       encoding='utf-8')
     return marker
+
+
+def marker_digest(folder) -> str:
+    marker = Path(folder) / 'job_id.txt'
+    if not marker.is_file():
+        return ''
+    lines = marker.read_text(encoding='utf-8').splitlines()
+    return lines[4].strip() if len(lines) >= 5 else ''
 
 
 def marker_matches(folder: Path, job: dict) -> bool:

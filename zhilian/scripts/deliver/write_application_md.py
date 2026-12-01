@@ -60,7 +60,12 @@ def main(argv=None):
             write_job_marker(args.run_dir, index, job)
             bundle = json.loads(resume.read_text(encoding='utf-8')) if resume else {}
             details = ['# 岗位信息', ''] + [f'- {label}：{job.get(key) or ""}' for label, key in [('公司', 'company'), ('岗位', 'title'), ('薪资', 'salary'), ('地点', 'city'), ('链接', 'link')]]
-            details += ['', '## JD 摘要', str(job.get('detail_jd') or '')[:2000], '', '## 招呼语', greeting.read_text(encoding='utf-8') if greeting else '（未生成）']
+            from datetime import datetime
+            from deliver.material_index import material_digest
+            status = ' | '.join([f'招呼语{"已生成" if greeting else "缺失"}', f'简历{"已生成" if resume else "缺失"}',
+                                 f'job_id={job.get("job_id") or "未知"}', f'材料摘要={material_digest(args.run_dir, job, index=index)[:12]}'])
+            details += ['', '材料状态：' + status, '生成时间：' + datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+                        '', '## JD 摘要', str(job.get('detail_jd') or '')[:2000], '', '## 招呼语', greeting.read_text(encoding='utf-8') if greeting else '（未生成）']
             (folder / '岗位信息+招呼语.md').write_text('\n'.join(details) + '\n', encoding='utf-8')
             (folder / '优化建议.md').write_text('# 优化建议\n\n' + '\n'.join('- ' + str(x) for x in bundle.get('suggestions', [])) + '\n', encoding='utf-8')
             (folder / '优化简历.md').write_text(resume_markdown(bundle['optimized_resume']) if bundle.get('optimized_resume') else '# 优化简历\n\n（未生成）\n', encoding='utf-8')

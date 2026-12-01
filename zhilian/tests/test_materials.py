@@ -106,6 +106,7 @@ def test_fabrication_checks_facts_not_suggestions(tmp_path):
     folder.mkdir()
     profile['skills'] += ['Docker']
     (folder / 'resume_1_test.json').write_text(json.dumps({'optimized_resume': profile, 'suggestions': ['可以学习 Kubernetes']}, ensure_ascii=False), encoding='utf-8')
+    (folder / 'greeting_1_test.txt').write_text('关注到 Python 后端开发工程师 岗位，简历中的相关经历：订单服务重构。', encoding='utf-8')
     assert verify_no_fabrication.main([str(tmp_path), '--only', '1']) == 1
     report = json.loads((tmp_path / 'intermediate/verify_report.json').read_text(encoding='utf-8'))
     assert any(x['term'] == 'Docker' for x in report['suspects'])

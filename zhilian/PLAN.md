@@ -162,4 +162,16 @@ Zhilian-Auto-Apply-Workflow/
 | 9 | 同秒 run 冲突、LATEST 竞态 | `create_run_dir` 后缀循环 + 原子指针；pipeline 使用解析后的 run_dir | `tests/test_paths_versioning.py` |
 | 10 | 无真实 CLI 测试、无 CI | `test_cli_smoke.py`；`.github/workflows/zhilian-ci.yml` | CI |
 
-全量回归：`PYTHONPATH=scripts python -m pytest tests/ -q` → **293 passed**（2026-12-01）。
+全量回归：`PYTHONPATH=scripts python -m pytest tests/ -q` → **303 passed**（2026-12-01，FINAL VERIFICATION 后）。
+
+补充验收（2026-12-01）：
+
+- **多链接岗位**：`qualified_jobs.json` 的 `links[]` 每个链接单独一行、单独校验与单独台账；`apply.py --sort score` 按岗位分数排优先级。
+- **材料一致性**：计划阶段算 `material_digest`（招呼语+简历 sha256），执行前重算；不一致直接 `blocked` 不发送，防止“演练后重渲染/手改”把旧内容投出去。
+- **登录态**：`zhilian/login_state.detect_login_state` 四态；`apply.py` 对 `captcha/need_login/unknown` 全部停机退 4（不确定也不放行）。
+- **反造假核查**：`verify_no_fabrication.py` 新增 `--material`、`--deliver-cell`、`--no-text`、`--json`，只核落盘文件，缺件即 `ok=false`；显式文件模式不依赖候选池。
+- **招呼语事实**：`greeting.st` 接收 `{{facts}}`（JSON，仅允许引用），模板与代码一致。
+- **DeepSeek 路由**：provider 识别 deepseek，默认 `api.deepseek.com/v1` + `deepseek-chat`，key 用 `DEEPSEEK_API_KEY`。
+- **parse 原子性**：先结构化校验，再原子替换 `resume_text.txt`；失败保留上一版。
+- **抓取计划**：`crawl_jobs --dry-run` 报告 `filters/min_count` 并标注“仅计划、未生效”。
+- **交付文档**：`岗位信息+招呼语.md` 带材料状态、job_id 与材料摘要前 12 位、生成时间。

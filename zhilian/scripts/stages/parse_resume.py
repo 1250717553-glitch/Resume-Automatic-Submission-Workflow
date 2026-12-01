@@ -134,12 +134,16 @@ def main(argv=None):
         text = extract_text(args.resume_file)
         if not text.strip():
             raise ValueError('简历文本为空，扫描件请先 OCR')
-        path = Path(resume_text_path(args.output_dir))
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding='utf-8')
+        # 先完成结构化与校验，再原子写入；解析失败时保留上一版原文与 profile，
+        # 不留下“新原文 + 旧档案”的半套状态。
         # chat_json 内置 JSON 解析失败重问一次。
         profile = normalize_profile(chat_json(prompt_template('resume_parse.st', resume_text=text), stage='parse', run_dir=args.output_dir, max_retries=1))
         report = validate_profile(profile)
+        path = Path(resume_text_path(args.output_dir))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_suffix('.txt.tmp')
+        temp.write_text(text, encoding='utf-8')
+        temp.replace(path)
         write_json(profile_validation_path(args.output_dir), report)
         write_json(profile_path(args.output_dir), profile)
         print('已写 profile.json / profile_validation.json')

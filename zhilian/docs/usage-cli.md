@@ -232,4 +232,10 @@ python scripts/deliver/apply.py <run_dir> [--yes] [--only 1,3-5 | --company 公�
 - **材料按身份归属**：`materials/resume_{i}_*.json` 带 `meta.job_id`，`materials/greeting_{i}_*.txt` 与 `deliver/#i-*/` 目录通过 `job_id.txt` 标记绑定当前候选池身份；筛选/重新合并导致序号变化时，`write_application_md`、`apply`、`verify_no_fabrication` 会按身份找回，找不到或身份不符直接报错，不会把别的岗位简历/图片挂上去。
 - **反造假报告**：新增 `missing_materials`、`missing_deliverables`、`deliverable_checked`；`deliver/` 目录存在时，`岗位信息+招呼语.md` 或长图缺失会影响 `ok`（此前只查中间 JSON，空转也能报 ok）。数字按 token 级比对并保留单位（`25%` 不等于 `5%`）。
 - **字体**：Windows/macOS/Linux 常见中文字体自动探测（含 `fc-match` 兜底），全部缺失时**报错中止**，不再静默用默认字体产出乱码长图。
-- **抓取**：`keywords`/`cities`/`max_pages`/`count_per_keyword` 非法时在启动浏览器前退 2；历史 CSV 仍参与去重，但已去重岗位不占本轮 `--count` 名额。
+- **抓取**：`keywords`/`cities`/`max_pages`/`count_per_keyword` 非法时在启动浏览器前退 2；历史 CSV 仍参与去重，但已去重岗位不占本轮 `--count` 名额；`--dry-run` 无 `--dump-html` 时只打印计划（含 `min_count/filters/unsupported`）。
+- **多链接与优先级**：`apply.py` 对 `links[]` 每个链接单独一行、单独台账；`--sort score` 按岗位分数从高到低，默认 `--sort index` 保持候选池顺序。
+- **材料摘要**：`apply.py` 计划阶段与执行前各算一次 `material_digest`；计划后材料被重渲染/手改会 `blocked`（不发送）。
+- **登录态**：`apply.py` 用 `detect_login_state` 判 `captcha/need_login/logged_in/unknown`；后三态中 `unknown` 同样停机退 4。
+- **反造假核查**：`verify_no_fabrication.py` 支持 `--material PATH`（可多次，相对运行目录）、`--deliver-cell N`、`--no-text`、`--json`；只核落盘文件，缺件 `ok=false`；显式文件模式不要求候选池存在。
+- **DeepSeek**：`detect_provider` 识别 url/model 含 deepseek；默认 `https://api.deepseek.com/v1` + `deepseek-chat`，key 读 `DEEPSEEK_API_KEY`（也接受 `ZHAOPIN_LLM_API_KEY`）。
+- **parse 原子性**：先完成结构化与校验，再原子写 `state/resume_text.txt` 与 `profile.json`。
