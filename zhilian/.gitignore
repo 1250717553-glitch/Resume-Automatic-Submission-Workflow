@@ -1,0 +1,10 @@
+runs/
+.state/
+job_data/
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.env
+config/llm_config.json
+config/config.json

@@ -1,0 +1,120 @@
+import builtins
+import json
+from pathlib import Path
+import sys
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import paths
+from deliver import apply, apply_guard
+
+
+@pytest.fixture
+def run(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, 'sent_ledger_path', lambda: str(tmp_path / 'ledger.json'))
+    for name in ('state', 'materials', 'deliver'):
+        (tmp_path / name).mkdir()
+    return tmp_path
+
+
+def jobs():
+    return [{'company': '星河科技', 'title': '后端开发', 'link': 'https://jobs.zhaopin.com/1.htm'},
+            {'company': '远山科技', 'title': '测试开发', 'link': 'https://jobs.zhaopin.com/2.htm'}]
+
+
+def test_plan_missing_link_and_greeting(run):
+    data = jobs()
+    data[0]['link'] = ''
+    plan = apply.build_plan(run, data, [1, 2], '', True)
+    assert plan[0]['skip'] and '无 link' in plan[0]['skip_reason']
+    assert plan[1]['skip'] and '缺招呼语' in plan[1]['skip_reason']
+
+
+def test_missing_image_does_not_skip_and_shared_greeting(run):
+    plan = apply.build_plan(run, jobs(), [1], '', True, shared_greeting='能独立完成接口设计与测试。')
+    assert not plan[0]['skip']
+    assert plan[0]['image'] == '' and '不跳过' in plan[0]['skip_reason']
+
+
+def test_shared_image_and_material_greeting(run):
+    (run / 'materials/greeting_1_星河科技.txt').write_text('熟悉接口设计与自动化测试。', encoding='utf-8')
+    image = run / 'shared.png'
+    image.write_bytes(b'image')
+    plan = apply.build_plan(run, jobs(), [1], '', True, shared_image=image)
+    assert not plan[0]['skip']
+    assert plan[0]['image'] == str(image.resolve())
+    assert plan[0]['greeting'].startswith('熟悉')
+    assert apply.build_plan(run, jobs(), [1], '', False, shared_image=image)[0]['image'] == ''
+
+
+def test_deliver_image_and_edited_markdown(run):
+    folder = run / 'deliver/#1-星河科技-后端开发'
+    folder.mkdir()
+    (folder / '候选人-后端开发.png').write_bytes(b'image')
+    (folder / '岗位信息+招呼语.md').write_text('## 招呼语\n\n参与接口测试。\n\n## 其他\n忽略', encoding='utf-8')
+    plan = apply.build_plan(run, jobs(), [1], '候选人', True)
+    assert plan[0]['image'].endswith('.png')
+    assert plan[0]['greeting'] == '参与接口测试。'
+
+
+def test_plan_ledger_skip(run):
+    apply_guard.record_sent(jobs()[0]['link'], '星河', '', '')
+    plan = apply.build_plan(run, jobs(), [1], '', False, shared_greeting='能完成接口设计。')
+    assert plan[0]['skip'] and '已投递' in plan[0]['skip_reason']
+
+
+def test_main_dry_run_never_imports_browser(run, monkeypatch, capsys):
+    (run / 'state/qualified_jobs.json').write_text(json.dumps(jobs()), encoding='utf-8')
+    monkeypatch.delitem(sys.modules, 'DrissionPage', raising=False)
+    real_import = builtins.__import__
+    def guarded_import(name, *args, **kwargs):
+        assert not name.startswith('DrissionPage'), 'dry-run imported browser'
+        return real_import(name, *args, **kwargs)
+    monkeypatch.setattr(builtins, '__import__', guarded_import)
+    assert apply.main([str(run), '--greeting', '熟悉接口设计与测试。']) == 0
+    assert 'DrissionPage' not in sys.modules
+    assert '演练完成' in capsys.readouterr().out
+
+
+def test_only_validation():
+    assert apply._parse_indexes('1,3-5', 5) == [1, 3, 4, 5]
+    with pytest.raises(ValueError):
+        apply._parse_indexes('0,3', 5)
+
+
+def test_click_without_readback_is_unverified(monkeypatch):
+    class Page:
+        def get(self, link):
+            pass
+    monkeypatch.setattr(apply, '_captcha', lambda page: None)
+    monkeypatch.setattr(apply, '_applied', lambda page: False)
+    monkeypatch.setattr(apply, '_find', lambda *args, **kw: (None, ''))
+    monkeypatch.setattr(apply, '_click', lambda page, name: name == 'apply_button')
+    assert apply._deliver_one(Page(), {'link': 'x'}, {'can_chat': False})[0] == 'unverified'
+
+
+def test_click_exception_is_not_reported_as_success(monkeypatch):
+    class Page:
+        def get(self, link):
+            pass
+    monkeypatch.setattr(apply, '_captcha', lambda page: None)
+    monkeypatch.setattr(apply, '_applied', lambda page: False)
+    def fail_click(*args):
+        raise RuntimeError('connection lost after click')
+    monkeypatch.setattr(apply, '_click', fail_click)
+    status, note = apply._deliver_one(Page(), {'link': 'x'}, {})
+    assert status == 'unverified' and 'connection lost' in note
+
+
+def test_unknown_chat_capability_still_checks_button(monkeypatch):
+    calls = []
+    class Page:
+        def get(self, link):
+            pass
+    monkeypatch.setattr(apply, '_captcha', lambda page: None)
+    monkeypatch.setattr(apply, '_applied', lambda page: False)
+    monkeypatch.setattr(apply, '_find', lambda *args, **kw: (None, ''))
+    monkeypatch.setattr(apply, '_click', lambda page, name: calls.append(name) or False)
+    assert apply._deliver_one(Page(), {'link': 'x'}, {'can_chat': None})[0] == 'failed'
+    assert 'chat_button' in calls

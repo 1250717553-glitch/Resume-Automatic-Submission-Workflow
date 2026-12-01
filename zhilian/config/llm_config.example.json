@@ -1,0 +1,13 @@
+{
+  "protocol": "openai",
+  "base_url": "https://api.openai.com/v1",
+  "api_key": "",
+  "model": "gpt-4o-mini",
+  "timeout": 120,
+  "max_retries": 1,
+  "max_tokens": 4096,
+  "temperature": 0.3,
+  "concurrency": 4,
+  "json_mode": false,
+  "stages": {"parse": {"model": "gpt-4o-mini"}, "deep": {"model": "gpt-4o"}}
+}
