@@ -954,34 +954,46 @@ def extract_embedded_json(markup) -> dict | None:
     ``__DATA__`` / ``__APOLLO_STATE__`` / ``__INITIAL_PROPS__`` 赋值。
     只返回 dict（数组形态返回 ``None``）。
     """
-    if not isinstance(markup, str) or not markup.strip():
-        return None
     try:
-        for m in _NEXT_DATA_RE.finditer(markup):
-            data = _loads(m.group(1))
-            if isinstance(data, dict):
-                return data
-        for m in _JSON_SCRIPT_RE.finditer(markup):
-            data = _loads(m.group(1))
-            if isinstance(data, dict) and data:
-                return data
-        for name in _JSON_GLOBALS:
-            for m in re.finditer(re.escape(name), markup):
-                eq = markup.find("=", m.end())
-                if eq < 0 or eq - m.end() > 40:
-                    continue
-                brace = markup.find("{", eq)
-                if brace < 0 or brace - eq > 40:
-                    continue
-                blob = _scan_object(markup, brace)
-                if not blob:
-                    continue
-                data = _loads(blob)
-                if isinstance(data, dict) and data:
-                    return data
+        for data in iter_embedded_json(markup):
+            return data
     except Exception:
         return None
     return None
+
+
+def iter_embedded_json(markup):
+    """按“最可能装业务数据”的顺序产出页面内嵌 JSON。
+
+    先 ``window.__INITIAL_STATE__`` 一类全局赋值（新版搜索页把职位挂在
+    ``__INITIAL_STATE__.positionList``），再 ``__NEXT_DATA__``，最后才是通用
+    ``application/json`` 脚本块。真实页面里 JSON-LD（``@context``）往往排在
+    body 前部，按文档顺序取第一个 dict 会拿到它而漏掉真正的岗位数组。
+    """
+    if not isinstance(markup, str) or not markup.strip():
+        return
+    for name in _JSON_GLOBALS:
+        for m in re.finditer(re.escape(name), markup):
+            eq = markup.find("=", m.end())
+            if eq < 0 or eq - m.end() > 40:
+                continue
+            brace = markup.find("{", eq)
+            if brace < 0 or brace - eq > 40:
+                continue
+            blob = _scan_object(markup, brace)
+            if not blob:
+                continue
+            data = _loads(blob)
+            if isinstance(data, dict) and data:
+                yield data
+    for m in _NEXT_DATA_RE.finditer(markup):
+        data = _loads(m.group(1))
+        if isinstance(data, dict) and data:
+            yield data
+    for m in _JSON_SCRIPT_RE.finditer(markup):
+        data = _loads(m.group(1))
+        if isinstance(data, dict) and data:
+            yield data
 
 
 # ---------------------------------------------------------------------------
@@ -1432,8 +1444,7 @@ def parse_job_list(source, *, base_url: str = "") -> list[dict]:
             return _list_from_dom(source, base_url=base_url)
         if not isinstance(source, str) or not source.strip():
             return []
-        payload = extract_embedded_json(source)
-        if payload is not None:
+        for payload in iter_embedded_json(source):
             jobs = _jobs_from_payload(payload, base_url=base_url)
             if jobs:
                 return jobs
@@ -1678,10 +1689,9 @@ def parse_job_detail(source) -> dict:
             return _detail_from_dom(source)
         if not isinstance(source, str) or not source.strip():
             return {}
-        payload = extract_embedded_json(source)
-        if payload is not None:
+        for payload in iter_embedded_json(source):
             detail = _detail_from_payload(payload)
-            if detail:
+            if _has_content(detail):
                 return detail
         detail = _detail_from_tree(_build_tree(source), source)
         return detail if _has_content(detail) else {}
@@ -1832,6 +1842,15 @@ def parse_list_dom(page, *, base_url: str = "") -> list[dict]:
     """
     if not _is_dom(page):
         return parse_job_list(page, base_url=base_url)
+    # 真实搜索页的职位在 __INITIAL_STATE__ 里，DOM 卡片选择器会漏；先读整页 HTML。
+    try:
+        markup = getattr(page, "html", "")
+        if isinstance(markup, str) and markup:
+            jobs = parse_job_list(markup, base_url=base_url)
+            if jobs:
+                return jobs
+    except Exception:
+        pass
     try:
         container = _dom_first(page, S.LIST["container"])
         scope = container if container is not None else page
@@ -1868,6 +1887,14 @@ def parse_detail_dom(page) -> dict:
     """
     if not _is_dom(page):
         return parse_job_detail(page)
+    try:
+        markup = getattr(page, "html", "")
+        if isinstance(markup, str) and markup:
+            detail = parse_job_detail(markup)
+            if _has_content(detail):
+                return detail
+    except Exception:
+        pass
     try:
         detail = _empty_detail()
         detail["title"] = _dom_text(_dom_first(page, S.DETAIL["title"]))

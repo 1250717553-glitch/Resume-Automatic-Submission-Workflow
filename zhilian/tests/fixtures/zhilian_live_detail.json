@@ -1,0 +1,102 @@
+{
+ "code": 200,
+ "apiCode": 200,
+ "data": {
+  "detailedPosition": {
+   "number": "CCL1480684160J40954257212",
+   "positionName": "数据分析岗",
+   "name": "数据分析岗",
+   "companyName": "北京佳美惠邻超市管理有限公司",
+   "companyNumber": "CZL1480684160",
+   "salary60": "1-2万",
+   "workCity": "北京",
+   "positionCityDistrict": "石景山区",
+   "cityDistrict": "石景山区",
+   "education": "本科",
+   "workingExp": "3-5年",
+   "jobTypeLevelName": "数据",
+   "workType": "全职",
+   "jobDesc": "岗位职责：<br>1. 独立完成数据提取、清洗、建模及分析工作，支持业务决策；<br>2. 将业务问题转化为数据问题，主动识别数据异常并提出可行解决方案；<br>3. 基于分析结果，推动分析结论固化为标准化流程或系统规则，提升数据应用效率；<br>4. 参与数据中台或数据产品的建设，推动数据能力产品化；<br>5. 使用SQL、Excel、BI工具完成日常数据分析与可视化工作；<br>6. 运用Python或R进行数据建模，提升分析深度与自动化水平。<br>任职要求：<br>1. 具备2-3年数据分析相关工作经验，有电商或零售行业背景；<br>2. 熟练掌握SQL、Excel、BI工具，具备独立取数与数据处理能力；<br>3. 能够将业务逻辑与数据分析结合，不止于报表输出，具备问题洞察与解决能力；<br>4. 具备Python或R建模能力者优先；<br>5. 有参与数据中台或数据产品建设项目经验者优先。",
+   "jobDescPC": "岗位职责：<br>1. 独立完成数据提取、清洗、建模及分析工作，支持业务决策；<br>2. 将业务问题转化为数据问题，主动识别数据异常并提出可行解决方案；<br>3. 基于分析结果，推动分析结论固化为标准化流程或系统规则，提升数据应用效率；<br>4. 参与数据中台或数据产品的建设，推动数据能力产品化；<br>5. 使用SQL、Excel、BI工具完成日常数据分析与可视化工作；<br>6. 运用Python或R进行数据建模，提升分析深度与自动化水平。<br>任职要求：<br>1. 具备2-3年数据分析相关工作经验，有电商或零售行业背景；<br>2. 熟练掌握SQL、Excel、BI工具，具备独立取数与数据处理能力；<br>3. 能够将业务逻辑与数据分析结合，不止于报表输出，具备问题洞察与解决能力；<br>4. 具备Python或R建模能力者优先；<br>5. 有参与数据中台或数据产品建设项目经验者优先。",
+   "skillLabel": [
+    {
+     "state": 0,
+     "value": "数据治理"
+    },
+    {
+     "state": 0,
+     "value": "数据挖掘"
+    },
+    {
+     "state": 0,
+     "value": "数据建模"
+    },
+    {
+     "state": 0,
+     "value": "Python"
+    },
+    {
+     "state": 0,
+     "value": "Sql"
+    },
+    {
+     "state": 0,
+     "value": "即时零售"
+    },
+    {
+     "state": 0,
+     "value": "连锁商超"
+    }
+   ],
+   "welfareLabel": [],
+   "chatWindow": 1,
+   "hasAppliedPosition": false,
+   "positionUrl": "http://jobs.zhaopin.com/CCL1480684160J40954257212.htm",
+   "publishTime": "2026-12-01 11:23:37",
+   "positionPublishTime": "2026-12-01 11:23:37",
+   "applyType": "1",
+   "staff": {
+    "activityLevel": [
+     "今日活跃"
+    ],
+    "auditNaturePrompt": null,
+    "authenticationState": 1,
+    "avatar": "https://storage-public.zhaopin.cn/zp/clouddisk/1771900417055917513/0362b010-1d4b-444a-9512-053e6960550a.png",
+    "companyName": "",
+    "goldMedalInterviewer": {
+     "goldMedalInterviewer": false,
+     "interviewerImageUrl": "",
+     "interviewerTitle": ""
+    },
+    "greeting": "",
+    "greetingHasDelivery": "",
+    "hrJob": "招聘经理/总监",
+    "hrOnlineIocState": 0,
+    "hrOnlineState": "刚刚活跃",
+    "hrResumeOperationState": "",
+    "hrStateInfo": "",
+    "id": 1270661280,
+    "lastOnlineTime": 1796100236695,
+    "lastOnlineTimeText": "",
+    "modularState": 1,
+    "other": null,
+    "positionDetailStaffQuickReply": null,
+    "staffName": "党书凯",
+    "teamList": [
+     {
+      "teamId": "5014856604",
+      "teamName": "招聘组"
+     }
+    ],
+    "state": 1
+   }
+  },
+  "detailedCompany": {
+   "companyName": "北京佳美惠邻超市管理有限公司",
+   "companyNumber": "CZL1480684160",
+   "companySize": "500-999人",
+   "industryNameLevel": "食品/饮料/酒水批发/零售/贸易,互联网生活服务(O2O),互联网新零售,互联网电商",
+   "companyDescription": "总部坐落于北京市石景山区京西地标5A级大厦-翔鹰大厦。 在北京及全国已拥有百余家线上商超前置仓，员工规模将近千人，公司致力于新零售-即时零售到家行业。 使命——让购物从此更简单便捷 愿景——成为零售新模式行业领军者 价值观——诚信担当、勤奋务实、团结协作、开拓创新、拥抱变化 我们是一个充满激情和梦想的团队，期待越来越多的优秀人才不断加入，与我们一起迎接新挑战，享受工作的愉悦，与企业共同成长。"
+  }
+ }
+}
