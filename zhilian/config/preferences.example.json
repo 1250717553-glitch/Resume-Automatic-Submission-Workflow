@@ -1,0 +1,10 @@
+{
+  "keywords": ["Python 后端"],
+  "cities": [{"name": "杭州", "code": "653"}],
+  "count_per_keyword": 100,
+  "match_mode": "quick",
+  "top_n": 15,
+  "min_count": 20,
+  "filters": {"degree": "", "experience": "", "salary": "", "job_type": "", "scale": ""},
+  "source": "manual"
+}

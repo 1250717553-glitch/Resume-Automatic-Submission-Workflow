@@ -1,0 +1,158 @@
+{
+ "positionList": [
+  {
+   "name": "数据分析岗",
+   "number": "CCL1480684160J40954257212",
+   "companyName": "北京佳美惠邻超市管理有限公司",
+   "salary60": "1-2万",
+   "salaryReal": "10001-20000",
+   "workCity": "北京",
+   "cityDistrict": "石景山",
+   "education": "本科",
+   "workingExp": "3-5年",
+   "workType": "全职",
+   "companySize": "500-999人",
+   "industryName": "食品/饮料/酒水批发/零售/贸易",
+   "skillLabel": [
+    {
+     "state": 0,
+     "value": "数据治理"
+    },
+    {
+     "state": 0,
+     "value": "数据挖掘"
+    },
+    {
+     "state": 0,
+     "value": "数据建模"
+    },
+    {
+     "state": 0,
+     "value": "Python"
+    },
+    {
+     "state": 0,
+     "value": "Sql"
+    },
+    {
+     "state": 0,
+     "value": "即时零售"
+    },
+    {
+     "state": 0,
+     "value": "连锁商超"
+    }
+   ],
+   "welfareLabel": [],
+   "positionURL": "https://www.zhaopin.com/jobdetail/CCL1480684160J40954257212.htm",
+   "positionUrl": "https://www.zhaopin.com/jobdetail/CCL1480684160J40954257212.htm",
+   "chatWindow": 1,
+   "publishTime": "2026-12-01 11:23:37",
+   "jobSummary": "",
+   "jobDescription": "岗位职责：1.独立完成数据提取、清洗、建模及分析工作，支持业务决策；2.将业务问题转化为数据问题，主动识别数据异常并提出可行解决方案；3.基于",
+   "companyNumber": "CZL1480684160",
+   "applyType": "1",
+   "hasAppliedPosition": false
+  },
+  {
+   "name": "python后端开发工程师助理",
+   "number": "CC385403120J40888312711",
+   "companyName": "北京欣欣科技有限公司",
+   "salary60": "9000-12000元",
+   "salaryReal": "9001-12000",
+   "workCity": "北京",
+   "cityDistrict": "海淀",
+   "education": "大专",
+   "workingExp": "经验不限",
+   "workType": "全职",
+   "companySize": "20人以下",
+   "industryName": "软件/IT服务",
+   "skillLabel": [
+    {
+     "state": 0,
+     "value": "Django"
+    },
+    {
+     "state": 0,
+     "value": "Flask"
+    },
+    {
+     "state": 0,
+     "value": "MySQL"
+    },
+    {
+     "state": 0,
+     "value": "Redis"
+    },
+    {
+     "state": 0,
+     "value": "Sql"
+    },
+    {
+     "state": 0,
+     "value": "PYTHON后端开发"
+    },
+    {
+     "state": 0,
+     "value": "基础服务运维"
+    },
+    {
+     "state": 0,
+     "value": "跨团队协作联调"
+    }
+   ],
+   "welfareLabel": [],
+   "positionURL": "https://www.zhaopin.com/jobdetail/CC385403120J40888312711.htm",
+   "positionUrl": "https://www.zhaopin.com/jobdetail/CC385403120J40888312711.htm",
+   "chatWindow": 1,
+   "publishTime": "2026-12-01 10:37:31",
+   "jobSummary": "",
+   "jobDescription": "工作职责1.协助资深后端工程师完成基于Python技术栈的业务功能模块开发、代码调试与基础单元测试工作，保障开发任务按节点交付。2.参与后端服",
+   "companyNumber": "CZ385403120",
+   "applyType": "1",
+   "hasAppliedPosition": false
+  },
+  {
+   "name": "高级python工程师",
+   "number": "CC326986730J40903798510",
+   "companyName": "北京新锐在线科技有限公司",
+   "salary60": "1.5-1.6万",
+   "salaryReal": "15001-16000",
+   "workCity": "北京",
+   "cityDistrict": "朝阳",
+   "education": "本科",
+   "workingExp": "5-10年",
+   "workType": "全职",
+   "companySize": "100-299人",
+   "industryName": "软件/IT服务",
+   "skillLabel": [
+    {
+     "state": 0,
+     "value": "RAG"
+    },
+    {
+     "state": 0,
+     "value": "HARNESS"
+    },
+    {
+     "state": 0,
+     "value": "机器学习"
+    },
+    {
+     "state": 0,
+     "value": "大模型训练"
+    }
+   ],
+   "welfareLabel": [],
+   "positionURL": "https://www.zhaopin.com/jobdetail/CC326986730J40903798510.htm",
+   "positionUrl": "https://www.zhaopin.com/jobdetail/CC326986730J40903798510.htm",
+   "chatWindow": 1,
+   "publishTime": "2026-12-01 09:39:58",
+   "jobSummary": "",
+   "jobDescription": "1.熟练使用python开发语言；2.熟悉HarnessAgent工具；3.具备机器学习/大模型训练实操经验；4.拥有模型部署能力，掌握vLLM、Ollama大模型部署与接",
+   "companyNumber": "CZ326986730",
+   "applyType": "1",
+   "hasAppliedPosition": false
+  }
+ ]
+}

@@ -1,0 +1,118 @@
+<!doctype html>
+<!--
+  示例夹具，非真实抓取。
+
+  本文件是**手写的**最小 HTML 样本，用于离线验证 scripts/zhilian/parsers.py
+  的详情页解析能力，不含任何真实抓取内容（公司名、HR 姓名、岗位描述均为虚构）。
+
+  同时放了两套数据源，字段值一致：
+    1. script 标签（id=__NEXT_DATA__）—— 模拟智联详情页/接口回包的内嵌 JSON（首选通路），
+       结构与实测的
+       https://fe-api.zhaopin.com/c/i/jobs/position-detail-new?number=<jobId>
+       回包一致（detailedPosition + detailedCompany + staff）；
+    2. 下方 DOM —— 模拟 DOM 兜底通路，刻意保留智联的历史类名拼写
+       `.describtion__detail-content`（站点自己把 description 拼错了，两个都得留）。
+
+  刻意设计的细节：
+    · JD 与「任职要求」在同一个容器里，用 <h3> 小标题分隔
+      —— 验证 parsers.split_jd() 能按小标题切段；
+    · 同时存在「立即申请」按钮与 IM 输入框 —— 验证 can_chat 判定为 True；
+    · 有 input[type=file] —— 验证 upload_entry 能识别上传简历入口；
+    · 没有「已投递」标记 —— 验证 applied 为 None（未知，不是 False）；
+    · canonical 链接带 utm_source —— 验证 normalize_link() 会剥掉 tracking 参数。
+-->
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>Python后端开发工程师-万才科技(杭州)有限公司-智联招聘（示例夹具）</title>
+  <link rel="canonical"
+        href="https://www.zhaopin.com/jobdetail/CC281784280J40109517108.htm?utm_source=share&spm=x.y">
+  <script id="__NEXT_DATA__" type="application/json">
+    {"props":{"pageProps":{"position":{
+      "detailedPosition":{
+        "number":"CC281784280J40109517108",
+        "positionNumber":"CC281784280J40109517108",
+        "positionName":"Python后端开发工程师",
+        "companyName":"万才科技(杭州)有限公司",
+        "companyNumber":"CZ281784280",
+        "salary60":"8000-15000元·13薪",
+        "positionWorkCity":"杭州",
+        "positionCityDistrict":"西湖区",
+        "education":"大专",
+        "positionWorkingExp":"1-3年",
+        "workType":"全职",
+        "jobTypeLevelName":"后端开发",
+        "jobDesc":"<div>岗位职责：</div><div>1. 负责后端服务的设计与开发；</div><div>2. 参与接口联调与性能优化。</div><div>任职要求：</div><div>1. 大专及以上学历，1-3年相关经验；</div><div>2. 熟悉 Python / Django / MySQL。</div>",
+        "skillLabel":[{"value":"Python"},{"value":"Django"},{"value":"MySQL"}],
+        "welfareLabel":[{"value":"五险一金"},{"value":"年终奖"}],
+        "positionUrl":"https://jobs.zhaopin.com/CC281784280J40109517108.htm",
+        "chatWindow":1,
+        "hasAppliedPosition":false,
+        "applyType":"1",
+        "positionPublishTime":"2021-09-16 00:16:52",
+        "staff":{
+          "staffName":"林女士",
+          "hrJob":"人事经理",
+          "lastOnlineTimeText":"今日回复50+次"
+        }
+      },
+      "detailedCompany":{
+        "companyName":"万才科技(杭州)有限公司",
+        "companyNumber":"CZ281784280",
+        "companySize":"20-99人",
+        "industryNameLevel":"产业互联网平台",
+        "financingStageName":"未融资",
+        "companyDescription":"公司创立于2015年，专注产业互联网平台研发。",
+        "companyUrl":"http://company.zhaopin.com/CZ281784280.htm"
+      }
+    }}}}
+  </script>
+</head>
+<body>
+  <div class="job-detail">
+    <h1 class="job-detail__jobname">Python后端开发工程师</h1>
+    <span class="job-detail__salary">8000-15000元·13薪</span>
+
+    <div class="job-detail__info">
+      <span class="job-detail__info--city">杭州·西湖区</span>
+      <span class="job-detail__info--edu">大专</span>
+      <span class="job-detail__info--exp">1-3年</span>
+    </div>
+
+    <div class="company-info">
+      <a class="company-info__name" href="http://company.zhaopin.com/CZ281784280.htm">万才科技(杭州)有限公司</a>
+      <div class="company-info__detail">公司创立于2015年，20-99人，专注产业互联网平台研发。</div>
+    </div>
+
+    <div class="welfare__list">五险一金 年终奖</div>
+
+    <div class="describtion__detail-content">
+      <h3>岗位职责：</h3>
+      <p>1. 负责后端服务的设计与开发；</p>
+      <p>2. 参与接口联调与性能优化。</p>
+      <h3>任职要求：</h3>
+      <p>1. 大专及以上学历，1-3年相关经验；</p>
+      <p>2. 熟悉 Python / Django / MySQL。</p>
+    </div>
+
+    <div class="job-detail__staff">
+      <span class="staff-name">林女士</span>
+      <span class="staff-info">人事经理</span>
+      <span class="staff-online">在线</span>
+    </div>
+
+    <div class="job-detail__actions">
+      <a class="btn-apply" href="javascript:void(0)">立即申请</a>
+    </div>
+
+    <div class="chat-input">
+      <textarea placeholder="说点什么..."></textarea>
+    </div>
+    <button class="chat-send">发送</button>
+
+    <div class="resume-upload">
+      <input type="file" name="resume" accept=".pdf,.doc,.docx">
+    </div>
+  </div>
+</body>
+</html>

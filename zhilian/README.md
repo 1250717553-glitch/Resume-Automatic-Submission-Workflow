@@ -1,0 +1,188 @@
+# 智联招聘自动投递工作流（Zhilian Auto Apply Workflow）
+
+从一份简历出发，自动完成「检索岗位 → 规则+大模型双轮匹配 → 生成招呼语与定制简历 → 反造假校验 → 渲染简历长图」，
+最后**在你确认之后**逐条投递到智联招聘（zhaopin.com）。
+
+> 本项目移植自 BOSS 直聘版 `Resume-Automatic-Submission-Workflow` 的架构，
+> 站点层（URL、选择器、解析器）按智联招聘重写；引擎层（LLM 客户端、配置、路径、提示词）与流水线语义保持一致。
+
+---
+
+## 1. 它做了什么（十阶段）
+
+```
+parse      简历(pdf/docx/md/txt) → state/profile.json
+infer      profile → state/crawl_params.json（关键词/城市/筛选条件）
+crawl      智联搜索 → job_data/<ts>.csv（跨运行累积、去重）
+match      规则评分 → state/scored_jobs.json（tier1..tier4）
+deep       大模型逐岗语义分析 → intermediate/deep_results.json
+merge      合并候选池 → state/qualified_jobs.json（下游唯一入口）
+materials  逐岗生成招呼语 + 定制简历 → materials/
+verify     反造假校验（材料里的技术名词必须有简历原文出处）
+render     简历长图 → deliver/#N-公司-职位/姓名-职位.png
+apply      【不在流水线内】浏览器投递，必须手动 --yes
+```
+
+每个阶段的产物都落在同一个运行目录 `runs/<时间戳>/` 下，互可重跑：
+
+```
+runs/2026-12-01_13-00-00/
+├── state/          profile.json、crawl_params.json、scored_jobs.json、qualified_jobs.json、match_analysis.json …
+├── intermediate/   deep_candidates.json、deep_results.json、verify_report.json、llm_usage.jsonl
+├── materials/      greeting_{i}_{company}.txt、resume_{i}_{company}.json
+└── deliver/        #{i}-{company}-{title}/ 岗位信息+招呼语.md、优化建议.md、优化简历.md、{name}-{title}.png
+```
+
+---
+
+## 2. 安装
+
+要求：Windows / macOS / Linux，Python **3.12**。
+
+```bash
+cd Zhilian-Auto-Apply-Workflow
+python -m pip install -r requirements.txt
+```
+
+必需依赖：`requests`（LLM 直连）、`DrissionPage`（浏览器自动化）、`pymupdf`、`python-docx`、`chardet`、`pillow`、`pytest`。
+不需要安装 `openai` / `anthropic` SDK —— LLM 客户端用 `requests` 直连 HTTP 接口。
+
+---
+
+## 3. 配置模型（LLM）
+
+三种方式，优先级：**命令行 > 环境变量 > `config/llm_config.json` > 用户配置**。
+
+方式一，环境变量（最省事）：
+
+```bash
+# 任选其一（按你的服务商）
+export ZHAOPIN_LLM_API_KEY=sk-xxx          # Windows: set / setx
+export ZHAOPIN_LLM_BASE_URL=https://api.deepseek.com/v1
+export ZHAOPIN_LLM_MODEL=deepseek-chat
+# 也兼容：OPENAI_API_KEY / OPENAI_BASE_URL / ANTHROPIC_API_KEY / LLM_API_KEY …
+```
+
+方式二，配置文件：复制 `config/llm_config.example.json` 为 `config/llm_config.json` 后填写。
+支持 `protocol`（`openai` 或 `anthropic`）、`model`、`timeout`、`max_retries`、`concurrency`、`temperature`，
+以及 `stages` 里给单个阶段指定不同模型（例如解析用便宜模型、简历优化用强模型）。
+
+方式三，命令行临时覆盖：`--model` / `--base-url` / `--api-key`。
+
+**先做一次配置自检，不联网、不花钱：**
+
+```bash
+python scripts/stages/llm_check.py --no-call
+```
+
+- 配置齐全：打印 provider / base_url / model（key 打码），退出码 0；
+- 缺配置：明确指出缺哪个环境变量，退出码 3。
+
+去掉 `--no-call` 才会真正发一次最小请求验证连通性（退出码 1 表示调用失败）。
+
+---
+
+## 4. 四种运行路径
+
+### 路径 A：全流程（推荐先 dry-run 看清命令链）
+
+```bash
+python scripts/pipeline.py 简历.pdf --to render --dry-run   # 只打印，不执行
+python scripts/pipeline.py 简历.pdf --to render             # 真跑 parse→…→render
+```
+
+`--to render` 会依次跑 parse、infer、crawl、match、（quick 模式跳过 deep/merge）、materials、verify、render。
+**永远不会自动投递**，结尾会打印 apply 的手动命令。
+
+### 路径 B：分段跑（最常用，便于排错）
+
+`pipeline.py` **默认只跑 `--from` 这一个阶段**，跑完就停：
+
+```bash
+python scripts/pipeline.py 简历.pdf                    # 只解析简历
+python scripts/pipeline.py --run-dir runs/2026-12-01_13-00-00 --from infer
+python scripts/pipeline.py --run-dir runs/2026-12-01_13-00-00 --from crawl --no-headless
+python scripts/pipeline.py --run-dir runs/2026-12-01_13-00-00 --from match --to materials
+```
+
+不给 `--run-dir` 时，除 parse 外都从 `runs/LATEST.txt` 取最近一次运行。
+
+### 路径 C：单脚本直调（最细粒度）
+
+每个阶段都是独立 CLI，可以单独喂参数：
+
+```bash
+python scripts/stages/parse_resume.py 简历.pdf --output-dir runs/demo
+python scripts/stages/infer_params.py runs/demo --city 杭州 --keywords "Python后端"
+python scripts/stages/crawl_jobs.py --params runs/demo/state/crawl_params.json --run-dir runs/demo
+python scripts/stages/run_matcher.py --mode quick --profile runs/demo/state/profile.json --output-dir runs/demo
+```
+
+### 路径 D：投递（必须人工确认）
+
+```bash
+python scripts/deliver/apply.py runs/2026-12-01_13-00-00           # 只看计划，绝不启动浏览器
+python scripts/deliver/apply.py runs/2026-12-01_13-00-00 --yes     # 真正投递
+python scripts/deliver/apply.py runs/2026-12-01_13-00-00 --yes --only 1,3-5
+```
+
+---
+
+## 5. 关键安全设计
+
+| 设计 | 说明 |
+|---|---|
+| **永不自动投递** | `pipeline.py` 只打印投递命令；`apply.py` 不带 `--yes` 只打印计划并退出 0 |
+| **投递台账** | `.state/sent_ledger.json` 按「规范化链接 + 公司名归一」双重去重，同一岗位/同一公司不会重复骚扰 |
+| **招呼语守卫** | 拦截客套词、就业类型（实习/全职/出勤）、未在 JD 出现的学校专业、前 15 字身份标签、反问句、简历里没有出处的数字 |
+| **反造假校验** | `verify_no_fabrication` 把材料里出现的每个技术名词与简历原文比对，无出处即列为嫌疑并退出 1 |
+| **可追溯** | 每次运行独立目录 + `LATEST.txt` 指针；LLM 调用逐条记 `llm_usage.jsonl`（模型/阶段/token/耗时） |
+| **不碰你的隐私** | 仓库不含任何真实 api_key、cookie 或个人信息；`runs/`、`.state/`、`config/llm_config.json` 已在 `.gitignore` |
+
+---
+
+## 6. 故障排查
+
+| 现象 | 处理 |
+|---|---|
+| `llm_check --no-call` 退出 3 | 按提示设置 API key 环境变量，或写 `config/llm_config.json` |
+| crawl 报未登录 | 先跑 `python scripts/zhilian/auth.py`（或 `crawl_jobs.py` 的提示）扫码登录，`runs/chrome_user_data` 会持久化会话 |
+| 页面结构变了 / 抓到 0 条 | 用 `--dump-html out.html` 落现场，改 `scripts/zhilian/selectors.py`（每项都有多条候选） |
+| 出现验证码 | 程序会暂停并提示，人工过验证码后继续 |
+| 渲染出的图中文变成方块 | 安装微软雅黑/黑体，或改 `scripts/deliver/render.py` 里的字体候选列表 |
+| 某阶段产物不想覆盖 | 去掉 `--force`；`qualified_jobs.json` 默认已存在不覆盖 |
+
+---
+
+## 7. 合规与免责
+
+- 本项目仅用于**辅助你本人**整理简历、检索公开岗位、生成投递文案，**不代替你本人做投递决定**。
+- 请遵守智联招聘《用户协议》与 robots 规则，控制访问频率（默认逐条 3–5 秒随机间隔），不要用于批量刷投、爬取他人信息或任何商业再分发。
+- 自动投递可能触发平台风控（验证码、限流、账号异常），由此产生的后果由使用者自行承担。
+- 生成的招呼语与简历仅为草稿，**请务必逐条人工复核后再发送**；`verify` 只能降低、不能消除事实性错误的风险。
+- 本项目与智联招聘官方无关，未获其授权或背书。
+
+---
+
+## 8. 目录与文档
+
+```
+PLAN.md                    执行方案（架构映射/分工/验收）
+README.md                  本文件
+docs/INTERFACES.md         模块间数据契约（先于代码）
+docs/architecture.md       十阶段数据流与目录树
+docs/zhilian-site-contract.md  智联站点契约（URL/选择器/字段来源/风险清单）
+docs/usage-cli.md          完整 CLI 参数与排错
+config/*.example.json      配置示例
+scripts/pipeline.py        流水线编排
+scripts/paths.py           统一路径
+scripts/llm/               LLM 客户端与配置
+scripts/prompts/           提示词模板
+scripts/zhilian/           智联站点层（选择器/解析器/爬虫/登录）
+scripts/matcher/           规则评分与深度分析
+scripts/stages/            各阶段 CLI
+scripts/deliver/           材料落盘、渲染、投递
+scripts/verify/            反造假与图片校验
+tests/                     离线单测
+runs/  .state/  job_data/  运行产物（gitignored）
+```

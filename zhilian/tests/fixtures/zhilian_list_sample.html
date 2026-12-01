@@ -1,0 +1,146 @@
+<!doctype html>
+<!--
+  示例夹具，非真实抓取。
+
+  本文件是**手写的**最小 HTML 样本，用于离线验证 scripts/zhilian/parsers.py
+  的列表页解析能力，不包含任何真实抓取内容，也不含真实公司/岗位数据
+  （公司名均为「示例…」或虚构名称，job_id 为自造但符合智联真实格式
+   CC + 9 位数字 + J + 11 位数字）。
+
+  刻意同时放了两套数据源，且两者字段值一致：
+    1. window.__INITIAL_STATE__ —— 模拟智联列表页的内嵌 JSON（首选通路）；
+    2. 下方 DOM 卡片 —— 模拟 DOM 兜底通路。
+  测试会分别验证「有 JSON」与「去掉 script 后只剩 DOM」两种情形解析结果一致。
+
+  刻意混用三代类名，用来验证 selectors.LIST["card"] 的多套兜底与并集收集：
+    · .joblist-box__item          —— 现行类名（卡片 1、2）
+    · .job-item                   —— 改版类名（卡片 3）
+    · div[data-jobid]             —— 只有 data-* 属性、没有语义类名（卡片 4）
+  卡片 4 还刻意没有公司名、没有薪资，用来验证「缺字段返回空串而不是 None 或报错」。
+  卡片 3 的薪资是智联真实存在的脱敏形态「**-**元」，解析器应归一成空串。
+-->
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>「python」搜索结果 - 智联招聘（示例夹具）</title>
+  <script>
+    window.__INITIAL_STATE__ = {
+      "sou": {
+        "numFound": 4,
+        "isEndPage": 1,
+        "jobList": [
+          {
+            "number": "CC281784280J40109517108",
+            "positionName": "Python后端开发工程师",
+            "companyName": "万才科技(杭州)有限公司",
+            "companyNumber": "CZ281784280",
+            "salary60": "8000-15000元·13薪",
+            "positionWorkCity": "杭州",
+            "positionCityDistrict": "西湖区",
+            "education": "大专",
+            "positionWorkingExp": "1-3年",
+            "workType": "全职",
+            "companySize": "20-99人",
+            "industryNameLevel": "产业互联网平台",
+            "positionUrl": "https://jobs.zhaopin.com/CC281784280J40109517108.htm",
+            "skillLabel": [{"value": "Python"}, {"value": "Django"}],
+            "welfareLabel": [{"value": "五险一金"}, {"value": "年终奖"}]
+          },
+          {
+            "number": "CC100000001J10000000001",
+            "positionName": "数据分析工程师",
+            "companyName": "示例数据科技有限公司",
+            "salary60": "15K-25K",
+            "positionWorkCity": "北京",
+            "positionCityDistrict": "石景山",
+            "education": "本科",
+            "positionWorkingExp": "3-5年",
+            "workType": "全职",
+            "positionUrl": "https://jobs.zhaopin.com/CC100000001J10000000001.htm",
+            "welfareLabel": [{"value": "五险一金"}]
+          },
+          {
+            "number": "CC200000002J20000000002",
+            "positionName": "Java开发工程师",
+            "companyName": "示例软件有限公司",
+            "salary60": "**-**元",
+            "positionWorkCity": "上海",
+            "positionCityDistrict": "浦东新区",
+            "education": "硕士",
+            "positionWorkingExp": "经验不限",
+            "positionUrl": "https://jobs.zhaopin.com/CC200000002J20000000002.htm"
+          },
+          {
+            "number": "CC300000003J30000000003",
+            "positionName": "测试工程师",
+            "companyName": "",
+            "salary60": "",
+            "positionWorkCity": "深圳",
+            "positionCityDistrict": "南山区",
+            "education": "本科",
+            "positionWorkingExp": "5-10年",
+            "positionUrl": "https://jobs.zhaopin.com/CC300000003J30000000003.htm"
+          }
+        ]
+      }
+    };
+  </script>
+</head>
+<body>
+  <div class="header">
+    <a class="login-btn" href="https://login.zhaopin.com/">登录/注册</a>
+  </div>
+
+  <div class="joblist-box">
+    <!-- 卡片 1：现行类名，字段齐全 -->
+    <div class="joblist-box__item">
+      <a class="joblist-box__item__title"
+         href="//jobs.zhaopin.com/CC281784280J40109517108.htm?utm_source=sou&spm=abc.def">Python后端开发工程师</a>
+      <span class="joblist-box__item__salary">8000-15000元·13薪</span>
+      <span class="joblist-box__item__city">杭州·西湖区</span>
+      <span class="joblist-box__item__exp">1-3年</span>
+      <span class="joblist-box__item__edu">大专</span>
+      <span class="joblist-box__item__company">万才科技(杭州)有限公司</span>
+      <ul class="joblist-box__item__welfare">
+        <li>五险一金</li>
+        <li>年终奖</li>
+      </ul>
+    </div>
+
+    <!-- 卡片 2：现行类名 -->
+    <div class="joblist-box__item">
+      <a class="joblist-box__item__title"
+         href="https://jobs.zhaopin.com/CC100000001J10000000001.htm">数据分析工程师</a>
+      <span class="joblist-box__item__salary">15K-25K</span>
+      <span class="joblist-box__item__city">北京·石景山</span>
+      <span class="joblist-box__item__exp">3-5年</span>
+      <span class="joblist-box__item__edu">本科</span>
+      <span class="joblist-box__item__company">示例数据科技有限公司</span>
+      <ul class="joblist-box__item__welfare"><li>五险一金</li></ul>
+    </div>
+
+    <!-- 卡片 3：改版类名 .job-item，薪资为脱敏形态 -->
+    <div class="job-item">
+      <a class="job-item__title"
+         href="https://jobs.zhaopin.com/CC200000002J20000000002.htm">Java开发工程师</a>
+      <span class="job-item__salary">**-**元</span>
+      <span class="job-item__city">上海·浦东新区</span>
+      <span class="job-item__exp">经验不限</span>
+      <span class="job-item__edu">硕士</span>
+      <span class="job-item__company">示例软件有限公司</span>
+    </div>
+
+    <!-- 卡片 4：只有 data-jobid，无公司名、无薪资 -->
+    <div class="job-card" data-jobid="CC300000003J30000000003">
+      <a href="//jobs.zhaopin.com/CC300000003J30000000003.htm">测试工程师</a>
+      <span class="job-card__city">深圳·南山区</span>
+      <span class="job-card__exp">5-10年</span>
+      <span class="job-card__edu">本科</span>
+    </div>
+  </div>
+
+  <div class="pagination">
+    <a class="page-next" href="https://sou.zhaopin.com/?jl=653&kw=python&p=2">下一页</a>
+  </div>
+</body>
+</html>
