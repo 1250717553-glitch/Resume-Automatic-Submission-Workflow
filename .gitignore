@@ -1,0 +1,48 @@
+# ===== 本项目特有：敏感数据一律不进仓库 =====
+assets/
+!assets/.gitkeep
+assets/llm_config.json
+assets/chrome_user_data/
+assets/sent_ledger.json
+assets/post_data/
+assets/screening/
+assets/*.tabid
+assets/batch*.json
+assets/preferences.json
+assets/job_requirements.json
+assets/post_data.json
+assets/weizhi.json
+assets/_*.json
+assets/2026-*/
+assets/LATEST.txt
+
+# LLM 配置模板要保留
+!assets/llm_config.example.json
+
+# ===== Python =====
+__pycache__/
+*.py[cod]
+*.so
+.venv/
+venv/
+env/
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+
+# ===== 运行产物 =====
+*.log
+logs/
+*.tmp
+*.bak
+*.bak-*
+_tmp/
+
+# ===== IDE / OS =====
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+.DS_Store
+desktop.ini

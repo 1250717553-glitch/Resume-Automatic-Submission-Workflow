@@ -1,0 +1,7 @@
+{
+  "ownerId": "local",
+  "slug": "job-apply-pipeline",
+  "version": "1.0.0",
+  "createdAt": "1795939737400",
+  "description": "BOSS直聘求职投递全流程：选岗位→筛选→生成招呼语→自动投递→跟进"
+}

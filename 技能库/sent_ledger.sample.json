@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "note": "投递持久台账。投递前必查，投递后必写。防止重复打招呼。这是格式样例，非真实数据。",
+  "entries": [
+    {
+      "link": "https://www.zhipin.com/job_detail/EXAMPLE0001.html",
+      "company": "示例科技公司A",
+      "position": "AI产品经理",
+      "greeting_len": 156,
+      "greeting_head": "把表单填写从30分钟压到30秒",
+      "status": "sent",
+      "sent_at": "2026-01-01 10:00:00",
+      "note": ""
+    },
+    {
+      "link": "https://www.zhipin.com/job_detail/EXAMPLE0002.html",
+      "company": "示例智能公司B",
+      "position": "FDE工程师",
+      "greeting_len": 0,
+      "greeting_head": "（BOSS自动发送默认招呼语）",
+      "status": "sent",
+      "sent_at": "2026-01-01 10:05:00",
+      "note": "auto_default_greeting"
+    },
+    {
+      "link": "https://www.zhipin.com/job_detail/EXAMPLE0003.html",
+      "company": "示例数据公司C",
+      "position": "解决方案工程师",
+      "greeting_len": 0,
+      "greeting_head": "（已沟通有消息，未重发）",
+      "status": "sent",
+      "sent_at": "2026-01-01 10:10:00",
+      "note": "continue_chat_btn"
+    },
+    {
+      "link": "https://www.zhipin.com/job_detail/EXAMPLE0004.html",
+      "company": "示例制造公司D",
+      "position": "产品助理",
+      "greeting_len": 0,
+      "greeting_head": "",
+      "status": "void",
+      "sent_at": "2026-01-01 10:15:00",
+      "note": "void（测试记录，可忽略）"
+    }
+  ]
+}

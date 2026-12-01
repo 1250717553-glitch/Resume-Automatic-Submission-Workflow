@@ -1,0 +1,18 @@
+{
+  "chat_dialog_not_rendered": {
+    "first_seen": "2026-11-29",
+    "count": 1,
+    "samples": [
+      "✗ 弹窗未出现"
+    ],
+    "last_seen": "2026-11-29"
+  },
+  "job_delisted": {
+    "first_seen": "2026-11-29",
+    "count": 1,
+    "samples": [
+      "✗ 404 Route Not Found"
+    ],
+    "last_seen": "2026-11-29"
+  }
+}
