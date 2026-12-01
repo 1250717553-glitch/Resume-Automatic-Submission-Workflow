@@ -1,6 +1,8 @@
 """岗位需求抽取：规则优先，LLM 只在规则抽不出关键项时兜底。
 
-对外只暴露 `extract_requirements(detail_jd, profile=None, *, run_dir=None) -> dict`。
+对外只暴露
+`extract_requirements(detail_jd, profile=None, *, job=None, run_dir=None) -> dict`；
+传入平台结构化 `job`（CSV 行）时，学历/经验/薪资以字段值为准，JD 只提供技能与门槛。
 
 设计原则（对应任务验收）：
 1. 规则是可离线单测的主路径，覆盖绝大多数智联 JD 的固定写法
@@ -59,10 +61,14 @@ def parse_degree_level(text: Any, default: int = 0) -> int:
 # ---------------------------------------------------------------------------
 
 # 无年限门槛的经验文案（命中即视为"经验不限"，gap=0）。
+# 只保留明确的"不限"说法；'相关经验/有经验' 这类弱短语不再算不限，
+# 否则 "3年以上相关经验" 会被误判成 0 年门槛。
 _EXP_UNLIMITED = (
-    '应届', '经验不限', '不限经验', '1年以内', '在校', '在校生',
-    '有相关经验', '有经验', '相关经验', '无经验', '无需经验',
+    '应届', '经验不限', '不限经验', '1年以内', '1年以下', '在校', '在校生',
+    '无经验', '无需经验',
 )
+# 整个字段就等于这个值时视为不限（避免整段 JD 的 "学历不限" 被当初经验不限）。
+_EXP_UNLIMITED_EXACT = ('不限', '经验不限', '不限经验', '应届', '应届生', '在校', '在校生')
 
 
 def parse_exp_years(text: Any) -> Optional[float]:
@@ -76,18 +82,34 @@ def parse_exp_years(text: Any) -> Optional[float]:
     s = str(text).strip()
     if not s:
         return None
+    if s in _EXP_UNLIMITED_EXACT:
+        return 0.0
     if any(t in s for t in _EXP_UNLIMITED):
         return 0.0
 
-    # "3-5年" / "3~5 年" / "1.5-2.5年" —— 取两端中的较小值
+    # JD 里常见 "2.3年以上水处理经验"，真实含义是列表序号 2 + 正文 "3年以上"。
+    # 只剥离开头、且其正后方就是 "...年" 的序号，避免把 "1.5-2.5年" 剥成 "5-2.5年"。
+    s = re.sub(r'(?m)^\s*\d{1,2}\s*[.、．)]\s*(?=\d+(?:\.\d+)?\s*年)', '', s)
+
+    # "3-5年" / "3~5 年" / "1.5-2.5年" —— 取两端中的较小值。
+    # 日期/年份区间（如“2024-2025年”）不是经验门槛，继续寻找后续候选。
     m = re.search(r'(\d+(?:\.\d+)?)\s*[-~～至]\s*(\d+(?:\.\d+)?)\s*年', s)
     if m:
-        return min(float(m.group(1)), float(m.group(2)))
+        value = min(float(m.group(1)), float(m.group(2)))
+        if max(float(m.group(1)), float(m.group(2))) <= 50:
+            return value
 
-    # "3年以上" / "5年及以上" / "满2年" / 单独 "3年"
-    m = re.search(r'(\d+(?:\.\d+)?)\s*年', s)
-    if m:
-        return float(m.group(1))
+    # 经验字段有时混入岗位编号/日期（如“2024年发布，要求3年以上”）。
+    # 逐个候选寻找合理年限：跳过明显年份、岗位编号后的数字，并保留专用
+    # 经验字段中的裸“8年”作为真实门槛。
+    for m in re.finditer(r'(?<!\d)(\d+(?:\.\d+)?)\s*年', s):
+        value = float(m.group(1))
+        if value > 50:
+            continue
+        prefix = s[:m.start()]
+        if any(marker in prefix[-8:] for marker in ('编号', '发布', '年份')):
+            continue
+        return value
     return None
 
 
@@ -114,12 +136,12 @@ def parse_salary(text: Any) -> tuple[int, int]:
     # 去掉 '·13薪' 这类年终倍数后缀，避免把 13 当成薪资数值
     s = re.sub(r'[·•․,，、\s]*\d+\s*薪', '', s)
 
-    # 计薪周期 → 该金额覆盖的月数
-    if '年' in s:
+    # 计薪周期只看金额前缀；JD 附带“工作经验3年”时不可误作年薪。
+    if re.search(r'年薪', s):
         months = 12.0
-    elif '天' in s or '日' in s:
+    elif '日薪' in s or '元/天' in s or '元/日' in s:
         months = 1 / _WORKDAYS_PER_MONTH
-    elif '时' in s:
+    elif '时薪' in s or '元/时' in s or '元/小时' in s:
         months = 1 / (_WORKDAYS_PER_MONTH * 8)
     else:
         months = 1.0
@@ -132,6 +154,11 @@ def parse_salary(text: Any) -> tuple[int, int]:
     if not pairs:
         return 0, 0
 
+    # 年薪范围通常是“20-30万”；分母按区间单位判断，避免“20-30万/年”
+    # 及 JD 里的“工作经验3年”触发错误年化。
+    annual = '年薪' in s or ('年' in s and any(unit == '万' for _, unit in pairs))
+    if annual:
+        months = 12.0
     # 缺省单位时沿用另一端的单位（'15-25K' 左端无单位；'8千-1.2万' 两端不同）
     fallback = next((u for _, u in pairs if u), None)
     values = [v * _SALARY_UNITS[u or fallback] / months for v, u in pairs]
@@ -299,8 +326,13 @@ def _empty_result(text: str = '') -> dict:
 
 
 def extract_requirements(detail_jd: Any, profile: Optional[dict] = None,
-                         *, run_dir: Optional[str] = None) -> dict:
+                         *, job: Optional[dict] = None,
+                         run_dir: Optional[str] = None) -> dict:
     """从岗位详情 JD 抽取结构化要求。
+
+    给了 ``job``（CSV 行）时，学历/经验/薪资优先取平台结构化字段，
+    JD 正文只用于技能与门槛短语：正文里混着 "1. 负责…" 这样的列表序号、
+    "8.30-20.30" 的作息时间和 "2.3年以上" 这类粘连写法，纯文本解析必然更脏。
 
     返回::
 
@@ -317,19 +349,29 @@ def extract_requirements(detail_jd: Any, profile: Optional[dict] = None,
     规则先抽；仅当关键项（学历/经验/薪资）缺失且给了 ``run_dir`` 时调 LLM 补齐，
     LLM 失败回退规则结果，绝不抛异常。
     """
+    job = dict(job or {})
     text = str(detail_jd or '').strip()
-    if not text:
-        result = _empty_result(text)
-        return result
+    job_degree = str(job.get('degree') or '').strip()
+    job_exp = str(job.get('experience') or '').strip()
+    job_salary = str(job.get('salary') or '').strip()
+    if not text and not (job_degree or job_exp or job_salary):
+        return _empty_result(text)
 
     low = text.lower()
 
-    # ---- 规则抽取 ----
-    degree_level = parse_degree_level(text)
-    degree_is_unlimited = any(u in text for u in _DEGREE_UNLIMITED)
-    exp_years = parse_exp_years(text)
-    # 先在原文里定位金额片段再解析，避免被"3-5年"干扰；定位不到则整段兜底（识别"面议"）
-    salary_min, salary_max = parse_salary(_locate_salary_text(text) or text)
+    # ---- 规则抽取：结构化字段优先，JD 文本兜底 ----
+    degree_level = parse_degree_level(job_degree or text)
+    degree_is_unlimited = any(u in (job_degree + text) for u in _DEGREE_UNLIMITED)
+    exp_years = parse_exp_years(job_exp) if job_exp else parse_exp_years(text)
+    if exp_years is None and job_exp:
+        exp_years = parse_exp_years(text)
+    if job_salary:
+        salary_min, salary_max = parse_salary(job_salary)
+    else:
+        salary_min, salary_max = 0, 0
+    # 结构化薪资是"面议/缺失"时，才允许用 JD 里带单位的金额片段补。
+    if salary_max == 0 and text:
+        salary_min, salary_max = parse_salary(_locate_salary_text(text))
     skills = _extract_skills(low, profile)
     gates = _extract_gates(text)
 
@@ -342,7 +384,7 @@ def extract_requirements(detail_jd: Any, profile: Optional[dict] = None,
         'gates': gates,
         'raw': {
             'text_len': len(text),
-            'source': 'rule',
+            'source': 'job+rule' if job else 'rule',
             'degree_unlimited': degree_is_unlimited,
         },
     }

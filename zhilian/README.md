@@ -118,6 +118,8 @@ python scripts/stages/crawl_jobs.py --params runs/demo/state/crawl_params.json -
 python scripts/stages/run_matcher.py --mode quick --profile runs/demo/state/profile.json --output-dir runs/demo
 ```
 
+匹配默认只读取本轮已完成采集的 CSV。需要复用历史数据时，给 `run_matcher.py` 显式传 `--csv 路径`。每轮采集默认重新核对当前岗位，轮内去重；仅增量采集可在采集参数中设置 `dedupe_history: true`。`max_pages` 默认 10，`--count` 限制每个关键词和城市组合实际写入的岗位数。历史投递仍由独立台账去重。
+
 ### 路径 D：投递（必须人工确认）
 
 ```bash

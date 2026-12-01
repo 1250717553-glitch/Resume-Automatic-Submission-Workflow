@@ -139,15 +139,48 @@ def _hr_factor(job: dict) -> float:
 
 # ==================== 地点 ====================
 
+_PROVINCE_CITIES = {
+    '江苏': ('南京', '苏州', '无锡', '常州', '镇江', '扬州', '泰州', '南通',
+             '盐城', '淮安', '宿迁', '徐州', '连云港'),
+}
+
+# 县级市/区 → 所在地级市；智联的 city 字段有时直接给县级市名（张家港、昆山…），
+# 只看 city 首字面量会把这类岗位误判为"地点不符"。
+_COUNTY_TO_CITY = {
+    '张家港': '苏州', '昆山': '苏州', '常熟': '苏州', '太仓': '苏州', '吴江': '苏州',
+    '江阴': '无锡', '宜兴': '无锡', '溧阳': '常州', '丹阳': '镇江', '扬中': '镇江',
+    '句容': '镇江', '靖江': '泰州', '泰兴': '泰州', '兴化': '泰州', '如皋': '南通',
+    '海安': '南通', '启东': '南通', '海门': '南通', '东台': '盐城', '仪征': '扬州',
+    '高邮': '扬州', '邳州': '徐州', '新沂': '徐州', '沭阳': '宿迁',
+}
+
+
+def _norm_area(text: str) -> str:
+    """把“江苏省/南京市/苏州工业园区/张家港市”压成可比较的市名或县名。"""
+    name = str(text or '').strip()
+    for suffix in ('特别行政区', '自治区', '省', '市', '地区'):
+        if name.endswith(suffix):
+            name = name[:-len(suffix)]
+    return _COUNTY_TO_CITY.get(name, name)
+
+
 def _location_factor(job: dict, profile: dict) -> tuple[float, str]:
     """地点匹配因子与理由。期望城市缺失时视为可接受（无法判断不误杀）。"""
-    expected = str((profile or {}).get('expected_city') or '').strip()
-    city = str(job.get('city') or '').strip()
-    if not expected or not city:
+    expected = _norm_area((profile or {}).get('expected_city') or '')
+    city = _norm_area(job.get('city') or '')
+    district = _norm_area(job.get('district') or '')
+    if not expected or not (city or district):
         return 1.0, '地点未提供(视为可接受)'
-    if expected in city or city in expected:
-        return 1.0, f'地点匹配({city})'
-    return 0.0, f'地点不符(期望{expected}, 岗位{city})'
+    for name in (city, district):
+        if name and (expected in name or name in expected):
+            return 1.0, f'地点匹配({job.get("city") or name})'
+    province_cities = _PROVINCE_CITIES.get(expected.replace('省', ''), ())
+    for name in province_cities:
+        # 用子串而非等值："苏州工业园区"也要算苏州；县级市先映射到地级市再比。
+        if name in city or name in district or _COUNTY_TO_CITY.get(city) == name \
+                or _COUNTY_TO_CITY.get(district) == name:
+            return 1.0, f'地点匹配({expected}省-{job.get("city") or district})'
+    return 0.0, f'地点不符(期望{expected}, 岗位{job.get("city") or district})'
 
 
 # ==================== 主评分 ====================
@@ -220,8 +253,11 @@ def score_job(job: dict, profile: dict, requirements: Optional[dict] = None) -> 
         jd_exp = requirements.get('exp_years')
         jd_exp = None if jd_exp is None else float(jd_exp)
     else:
+        jd_exp = None
+    if jd_exp is None:
         jd_exp = parse_exp_years(job.get('experience'))
-    user_exp = float(profile.get('experience_years') or 0)
+    raw_user_exp = profile.get('experience_years')
+    user_exp = float(raw_user_exp or 0)
     exp_gap: Optional[float]   # None = 无法判断
     exp_fully_met = False
     if jd_exp is None:
@@ -234,7 +270,7 @@ def score_job(job: dict, profile: dict, requirements: Optional[dict] = None) -> 
         exp_gap = 0.0
         exp_fully_met = True
         reasons.append('经验不限/应届可投')
-    elif user_exp <= 0:
+    elif raw_user_exp is None or raw_user_exp == '':
         experience_score = round(W_EXPERIENCE * 0.4)
         exp_gap = None
         reasons.append(f'要求经验{jd_exp:g}年(简历未填年限)')

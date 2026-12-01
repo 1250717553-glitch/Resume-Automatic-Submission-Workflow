@@ -187,7 +187,11 @@ def _click(page, name):
 
 
 class CaptchaStop(RuntimeError):
-    pass
+    application_verified = False
+
+
+class FollowUpBlocked(CaptchaStop):
+    application_verified = True
 
 
 def _captcha(page):
@@ -318,11 +322,19 @@ def _deliver_one(page, item, job):
             if not _click(page, 'apply_button'):
                 return 'unverified', 'A 按钮点击前消失，未执行任何申请'
             time.sleep(1.2)
-            # 智联真实弹窗：选择在线简历 → 点「投递简历」。
-            online, _ = _find(page, 'online_resume', timeout=1.5)
-            if online and 'is-active' not in (online.attr('class') or ''):
+            _captcha(page)
+            if _applied(page):
+                return _follow_up(page, item, 'A 路径投递已由页面确认；无需再次提交')
+            online = page.ele('css:.a-attachment-select__item--online', timeout=1.5)
+            if not online or not online.states.is_displayed:
+                return 'unverified', '未找到在线简历选项，没有点击确认投递'
+            if 'is-active' not in (online.attr('class') or '').split():
                 online.click()
                 time.sleep(0.3)
+            _captcha(page)
+            selected = page.ele('css:.a-attachment-select__item--online.is-active', timeout=1.5)
+            if not selected or not selected.states.is_displayed:
+                return 'unverified', '未确认已选中在线简历，没有点击确认投递'
             clicked = _click(page, 'submit_button')
             if not _wait_applied(page, 8 if clicked else 3):
                 return 'unverified', '未回读到 A 路径的投递成功提示，需人工核对'
@@ -363,7 +375,7 @@ def _follow_up(page, item, application_note):
     try:
         sent, note = _send_greeting(page, item)
     except CaptchaStop as exc:
-        raise CaptchaStop(f'{application_note}；{exc}') from exc
+        raise FollowUpBlocked(f'{application_note}；{exc}') from exc
     except Exception as exc:
         sent, note = False, f'沟通过程中断，需核对招呼语是否送达：{exc}'
     return ('sent' if sent else 'applied'), f'{application_note}；{note}'
@@ -438,7 +450,7 @@ def _execute(plan, jobs, run_dir, headless, *, candidate_digest):
             try:
                 status, note = _deliver_one(page, item, job)
             except CaptchaStop as exc:
-                status, note, halted = 'blocked', str(exc), True
+                status, note, halted = ('applied' if exc.application_verified else 'blocked'), str(exc), True
             except Exception as exc:
                 status, note = 'failed', f'打开详情失败：{exc}'
             apply_guard.record_result(entry_id, item['link'], item['company'], item['title'],
@@ -459,7 +471,7 @@ def _execute(plan, jobs, run_dir, headless, *, candidate_digest):
     failed = sum(r['status'] == 'failed' for r in results)
     print(f'汇总：成功 verified={success} / 跳过={skipped} / 计划未动 planned={planned} / '
           f'受阻 blocked={blocked} / 失败={failed} / 未确认 unverified={unverified}')
-    if blocked:
+    if halted or blocked:
         return 4
     follow_up_required = any(r['status'] == 'applied' or (r['image'] and r['status'] == 'sent') for r in results)
     return 3 if failed or unverified or follow_up_required else 0

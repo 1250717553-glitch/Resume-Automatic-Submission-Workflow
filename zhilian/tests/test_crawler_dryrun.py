@@ -87,11 +87,14 @@ def test_live_loop_with_offline_fakes(tmp_path, monkeypatch):
     assert summary['written'] == 4
     assert summary['skip_reasons'][0]['page'] == 2
     assert page.closed
-    # 第二次运行从历史 CSV 恢复，全部岗位被去重，不产生空 CSV。
+    # Fresh matching can include current versions of previously collected jobs.
     summary = crawler.crawl(params, str(tmp_path / 'csv/second.csv'), count_limit=4)
+    assert summary['written'] == 4
+    # Incremental mode skips existing jobs and still checks the next page.
+    summary = crawler.crawl({**params, 'dedupe_history': True}, str(tmp_path / 'csv/third.csv'), count_limit=4)
     assert summary['written'] == 0
-    assert summary['skipped'] == 4
-    assert not (tmp_path / 'csv/second.csv').exists()
+    assert summary['skip_reasons'][0]['page'] == 2
+    assert not (tmp_path / 'csv/third.csv').exists()
 
 
 @pytest.mark.parametrize('loaded', [True, False])

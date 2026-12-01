@@ -105,11 +105,25 @@ def test_degree_exact_boundary_ok():
 # 经验边界
 # ---------------------------------------------------------------------------
 
+def test_experience_parsing_ignores_unrelated_large_year_number():
+    from matcher.requirements import parse_exp_years
+    assert parse_exp_years('岗位编号8年，要求3-5年') == 3
+    assert parse_exp_years('岗位要求8年及以上') == 8
+    assert parse_exp_years('2024年入职') is None
+    assert parse_exp_years('3年以上相关经验') == 3
+    assert parse_exp_years('2024届毕业生') is None
+
+
 def test_experience_gap_3_years_cannot_apply():
     """要求最低 8 年，简历 4 年 → 差 4 年（≥3）→ 不可投递。"""
     result = score_job(GOOD_JOB, PROFILE, _requirements(exp_years=8.0))
     assert result['category'] == 'cannot_apply'
     assert any('经验差' in g for g in result['gaps'])
+
+
+def test_explicit_zero_experience_uses_platform_gate_if_jd_is_unknown():
+    result = score_job(GOOD_JOB, dict(PROFILE, experience_years=0), _requirements(exp_years=None))
+    assert result['category'] == 'cannot_apply'
 
 
 def test_experience_met_exactly():
@@ -139,6 +153,23 @@ def test_salary_overlap_full_mark():
     result = score_job(GOOD_JOB, PROFILE, _requirements(salary_min=25, salary_max=35))
     assert any('薪资匹配' in r for r in result['reasons'])
     assert result['category'] == 'qualified'
+
+
+def test_salary_thirteen_months_is_not_misparsed_as_yearly():
+    from matcher.requirements import parse_salary
+    assert parse_salary('1-1.4万·14薪') == (10, 14)
+
+
+def test_salary_jd_experience_year_does_not_change_monthly_salary():
+    from matcher.requirements import extract_requirements
+    result = extract_requirements('岗位要求：3年以上经验，月薪1-1.4万')
+    assert (result['salary_min'], result['salary_max']) == (10, 14)
+
+
+def test_salary_missing_does_not_treat_jd_numbers_as_salary():
+    from matcher.requirements import extract_requirements
+    result = extract_requirements('岗位职责：负责水处理项目；编号2，人数5。')
+    assert (result['salary_min'], result['salary_max']) == (0, 0)
 
 
 def test_salary_negotiable_neutral():
@@ -225,6 +256,13 @@ def test_score_monotonic_in_skill_hits():
     scores = [score_job(GOOD_JOB, PROFILE, _requirements(skills=req))['score']
               for req in required_sets]
     assert scores == sorted(scores), scores
+
+
+def test_province_expectation_matches_city_in_province():
+    from matcher.scoring import _location_factor
+    assert _location_factor({'city': '南京'}, {'expected_city': '江苏'})[0] == 1.0
+    assert _location_factor({'city': '苏州'}, {'expected_city': '江苏'})[0] == 1.0
+    assert _location_factor({'city': '上海'}, {'expected_city': '江苏'})[0] == 0.0
 
 
 def test_score_monotonic_in_salary_fit():

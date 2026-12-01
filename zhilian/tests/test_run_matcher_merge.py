@@ -77,6 +77,9 @@ def test_merge_rejects_jobs_absent_from_rule_scoring(tmp_path):
 def test_completed_empty_run_cannot_use_global_history(tmp_path, monkeypatch):
     run = _run_dir(tmp_path)
     monkeypatch.setattr(rm, 'load_latest_jobs', lambda: ([_job('old')], 'old.csv'))
+    with pytest.raises(ValueError, match='未找到本轮采集摘要'):
+        rm.load_run_jobs(run)
+    (run / 'state').mkdir(parents=True, exist_ok=True)
     summary = run / 'state/crawl_summary.json'
     summary.write_text('{"status":"completed","files":[],"finished_at":"now"}', encoding='utf-8')
     jobs, source = rm.load_run_jobs(run)

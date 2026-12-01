@@ -154,7 +154,7 @@ def load_run_jobs(run_dir, csv_path=None) -> tuple[list[dict], str]:
             return [], str(Path(crawl_summary_path(run_dir)))
         sources = [Path(path).resolve() for path in files]
     else:
-        return load_latest_jobs()
+        raise ValueError('未找到本轮采集摘要，请先运行 crawl 或通过 --csv 显式指定岗位 CSV')
     for source in sources:
         if not source.is_file():
             raise ValueError(f'岗位 CSV 文件不存在：{source}')
@@ -170,7 +170,8 @@ def _score_all(jobs: list[dict], profile: dict) -> list[dict]:
     """对全部岗位做规则评分（quick 路径不调 LLM，requirements 用纯规则抽取）。"""
     scored: list[dict] = []
     for job in jobs:
-        req = extract_requirements(job.get('detail_jd') or '', profile, run_dir=None)
+        req = extract_requirements(job.get('detail_jd') or '', profile,
+                                   job=job, run_dir=None)
         scored.append(score_job(job, profile, req))
     return scored
 

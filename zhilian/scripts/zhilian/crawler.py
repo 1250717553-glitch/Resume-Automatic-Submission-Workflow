@@ -2,7 +2,6 @@
 import csv
 import hashlib
 import json
-import math
 from pathlib import Path
 import time
 from urllib.parse import urlencode
@@ -149,11 +148,12 @@ def crawl(params: dict, out_csv: str, *, headless=True, count_limit=None,
     output = Path(out_csv).resolve()
     folder = Path(params.get('run_dir') or output.parent) / 'intermediate'
     state = CrawlState(Path(params.get('state_path') or Path(STATE_DIR) / 'crawl_state.json'))
-    # CSV 是已写盘的权威记录；状态文件只辅助恢复，不据未落盘状态丢弃岗位。
-    # CSV 是已写盘的权威记录；历史 CSV 参与去重，避免重复采集、
-    # 但已去重的岗位不会再占用本轮 --count 名额（collected 只在真正写入后递增）。
+    # 重新匹配需要当前快照；历史去重仅用于显式增量采集。
     state.seen_keys.clear()
-    history = set(Path(job_data_dir()).glob('*.csv')) | set(output.parent.glob('*.csv'))
+    history = {output} if output.is_file() else set()
+    if params.get('dedupe_history') is True:
+        history.update(Path(job_data_dir()).glob('*.csv'))
+        history.update(output.parent.glob('*.csv'))
     for source in sorted(history):
         for job in read_job_csv(source):
             state.mark_seen(dedupe_key(job))
@@ -166,8 +166,8 @@ def crawl(params: dict, out_csv: str, *, headless=True, count_limit=None,
         for keyword in keywords:
             for city_name, code in cities:
                 previous_keys = set()
-                page_no, collected, page_cap = 1, 0, max_pages
-                while page_cap is None or page_no <= page_cap:
+                page_no, collected, page_cap = 1, 0, max_pages or 10
+                while page_no <= page_cap:
                     url = 'https://sou.zhaopin.com/?' + urlencode({'jl': code, 'kw': keyword, 'p': page_no})
                     for attempt in range(3):
                         try:
@@ -209,9 +209,6 @@ def crawl(params: dict, out_csv: str, *, headless=True, count_limit=None,
                     digest = hashlib.sha256('\n'.join(sorted(keys)).encode('utf-8')).hexdigest()
                     state.page_hashes[url] = sorted(keys)
                     state.seen_pages.add(digest)
-                    if limit:
-                        wanted = math.ceil(limit / len(jobs))
-                        page_cap = wanted if page_cap is None else min(page_cap, wanted)
                     for job in jobs:
                         if limit and collected >= limit:
                             break
