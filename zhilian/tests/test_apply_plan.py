@@ -2,6 +2,7 @@ import builtins
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -84,6 +85,7 @@ def test_only_validation():
 
 
 def test_click_without_readback_is_unverified(monkeypatch):
+    monkeypatch.setattr(apply, '_open_checked_job', lambda page, link: None)
     class Page:
         def get(self, link):
             pass
@@ -91,10 +93,14 @@ def test_click_without_readback_is_unverified(monkeypatch):
     monkeypatch.setattr(apply, '_applied', lambda page: False)
     monkeypatch.setattr(apply, '_find', lambda page, name, timeout=0.3: (object(), 'x') if name == 'apply_button' else (None, ''))
     monkeypatch.setattr(apply, '_click', lambda page, name: name == 'apply_button')
+    monkeypatch.setattr(apply, '_wait_applied', lambda *args: False)
+    monkeypatch.setattr(apply, '_send_greeting', lambda *args: pytest.fail('申请未确认时不得发送招呼语'))
+    monkeypatch.setattr(apply.time, 'sleep', lambda seconds: None)
     assert apply._deliver_one(Page(), {'link': 'x'}, {'can_chat': False})[0] == 'unverified'
 
 
 def test_no_visible_entry_is_planned_without_clicks(monkeypatch):
+    monkeypatch.setattr(apply, '_open_checked_job', lambda page, link: None)
     calls = []
     class Page:
         def get(self, link):
@@ -108,6 +114,7 @@ def test_no_visible_entry_is_planned_without_clicks(monkeypatch):
 
 
 def test_click_exception_is_not_reported_as_success(monkeypatch):
+    monkeypatch.setattr(apply, '_open_checked_job', lambda page, link: None)
     class Page:
         def get(self, link):
             pass
@@ -122,6 +129,7 @@ def test_click_exception_is_not_reported_as_success(monkeypatch):
 
 
 def test_unknown_chat_capability_still_checks_button(monkeypatch):
+    monkeypatch.setattr(apply, '_open_checked_job', lambda page, link: None)
     calls = []
     class Page:
         def get(self, link):
@@ -132,3 +140,58 @@ def test_unknown_chat_capability_still_checks_button(monkeypatch):
     monkeypatch.setattr(apply, '_click', lambda page, name: calls.append(name) or True)
     assert apply._deliver_one(Page(), {'link': 'x'}, {'can_chat': None})[0] == 'unverified'
     assert 'chat_button' in calls
+
+
+def test_job_redirect_does_not_reach_any_action(monkeypatch):
+    class Page:
+        url = 'https://jobs.zhaopin.com/2.htm'
+        def get(self, url):
+            return True
+    monkeypatch.setattr(apply, 'detect_login_state', lambda page: 'logged_in')
+    with pytest.raises(ValueError, match='导航结果'):
+        apply._deliver_one(Page(), {'link': jobs()[0]['link']}, jobs()[0])
+
+
+def test_follow_up_sends_only_in_the_new_zhilian_im_tab(monkeypatch):
+    typed = []
+    sent = []
+    editor = SimpleNamespace(states=SimpleNamespace(is_displayed=True),
+                             input=lambda greeting, clear: typed.append(greeting))
+    im = SimpleNamespace(url='https://i.zhaopin.com/im?source=job', ele=lambda *args, **kwargs: editor)
+    tabs = {'old-im': SimpleNamespace(url='https://i.zhaopin.com/im'),
+            'other': SimpleNamespace(url='https://example.org/im'), 'new-im': im}
+    browser = SimpleNamespace(tab_ids=['job', 'old-im'])
+    page = SimpleNamespace(url=jobs()[0]['link'], tab_id='job', browser=browser, get_tab=tabs.__getitem__)
+
+    def click(target, name):
+        if name == 'chat_continue' and target is page:
+            browser.tab_ids.extend(['other', 'new-im'])
+        else:
+            assert target is im and name == 'send_button'
+            sent.append(typed[-1])
+        return True
+
+    monkeypatch.setattr(apply, '_captcha', lambda page: None)
+    monkeypatch.setattr(apply, '_click', click)
+    monkeypatch.setattr(apply, 'detect_login_state', lambda page: 'logged_in')
+    monkeypatch.setattr(apply, '_message_count', lambda page, greeting: sent.count(greeting))
+    monkeypatch.setattr(apply.time, 'sleep', lambda seconds: None)
+
+    status, _ = apply._follow_up(page, {'greeting': '熟悉接口测试。'}, '已确认投递')
+    assert status == 'sent'
+    assert typed == sent == ['熟悉接口测试。']
+
+
+def test_true_send_requires_job_binding_for_legacy_greeting(run):
+    path = run / 'materials/greeting_1_旧岗位.txt'
+    path.write_text('这是旧岗位文案', encoding='utf-8')
+    with pytest.raises(ValueError, match='唯一岗位身份'):
+        apply.build_plan(run, jobs(), [1], '', False, require_identity=True)
+
+
+def test_legacy_folder_is_not_read_as_confirmed_material(run):
+    folder = run / 'deliver/#1-旧公司-旧岗位'
+    folder.mkdir()
+    (folder / '岗位信息+招呼语.md').write_text('## 招呼语\n旧岗位专用内容', encoding='utf-8')
+    plan = apply.build_plan(run, jobs(), [1], '', False, require_identity=True)
+    assert plan[0]['skip'] and not plan[0]['greeting']

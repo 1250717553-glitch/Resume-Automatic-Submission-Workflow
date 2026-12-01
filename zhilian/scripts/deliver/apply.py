@@ -2,20 +2,25 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import random
 import re
 import sys
 import time
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from paths import (qualified_jobs_path, profile_path, resume_text_path, materials_dir,
-                   deliver_dir, apply_log_path, RUNS_DIR)
+                   deliver_dir, apply_log_path, crawl_params_path, RUNS_DIR)
 from deliver import apply_guard
 from zhilian import selectors
-from zhilian.parsers import normalize_link
-from deliver.material_index import material_digest, marker_matches, resolve_material
+from zhilian.parsers import extract_job_id, safe_job_link
+from zhilian.login_state import detect_login_state
+from utils.log import write_json
+from deliver.material_index import (file_digest, image_matches, material_digest, marker_digest,
+                                    marker_matches, resolve_material)
 
 MAX_APPLICATIONS = 50
 INTERVAL_SECONDS = (3, 5)
@@ -32,8 +37,12 @@ def _job_folders(run_dir, index, job=None):
     return folders
 
 
-def _greeting(run_dir, index, job=None):
+def _greeting(run_dir, index, job=None, *, require_identity=False):
+    if require_identity:
+        resolve_material(run_dir, job, 'greeting', index=index, require_identity=True)
     for folder in _job_folders(run_dir, index, job):
+        if require_identity and (not marker_matches(folder, job) or marker_digest(folder) != material_digest(run_dir, job, index=index)):
+            continue
         md = folder / '岗位信息+招呼语.md'
         if md.is_file():
             text = md.read_text(encoding='utf-8')
@@ -41,7 +50,7 @@ def _greeting(run_dir, index, job=None):
             if match and match.group(1).strip() not in ('', '（未生成）'):
                 return match.group(1).strip()
     if job is not None:
-        path = resolve_material(run_dir, job, 'greeting', index=index)
+        path = resolve_material(run_dir, job, 'greeting', index=index, require_identity=require_identity)
         return path.read_text(encoding='utf-8').strip() if path else ''
     root = Path(materials_dir(run_dir))
     matches = sorted(p for p in root.iterdir() if p.name.startswith(f'greeting_{index}_') and p.suffix == '.txt') if root.exists() else []
@@ -56,9 +65,12 @@ def _job_links(job: dict) -> list[str]:
     extra = job.get('links')
     if isinstance(extra, list):
         raw.extend(extra)
+    expected_id = extract_job_id(str(job.get('job_id') or ''))
     seen, links = set(), []
     for value in raw:
-        link = normalize_link(str(value or '').strip())
+        link = safe_job_link(str(value or '').strip())
+        if expected_id and extract_job_id(link) != expected_id:
+            continue
         if link and link not in seen:
             seen.add(link)
             links.append(link)
@@ -66,22 +78,23 @@ def _job_links(job: dict) -> list[str]:
 
 
 def build_plan(run_dir, jobs, indexes, person, want_image, shared_image=None, shared_greeting=None,
-               sort_by: str = 'index') -> list[dict]:
+               sort_by: str = 'index', *, require_identity=False) -> list[dict]:
     if sort_by not in ('index', 'score'):
         raise ValueError('sort_by 只能是 index 或 score')
+    if any(not 1 <= index <= len(jobs) for index in indexes):
+        raise ValueError('岗位序号超出范围')
     plan = []
     ordered = sorted(indexes, key=lambda i: -int(jobs[i - 1].get('score') or 0) if sort_by == 'score' else i)
     for index in ordered:
-        if not 1 <= index <= len(jobs):
-            raise ValueError(f'序号超出范围：{index}')
         job = jobs[index - 1]
-        greeting = str(shared_greeting).strip() if shared_greeting is not None else _greeting(run_dir, index, job)
+        greeting = (str(shared_greeting).strip() if shared_greeting is not None
+                    else _greeting(run_dir, index, job, require_identity=require_identity))
         digest = material_digest(run_dir, job, index=index)
         links = _job_links(job)
         skip_base, reasons_base = False, []
         if not links:
             skip_base = True
-            reasons_base.append('无 link，无法打开岗位')
+            reasons_base.append('无 link 或链接不是智联岗位详情页')
         if not greeting:
             skip_base = True
             reasons_base.append('缺招呼语，请生成材料或指定 --greeting')
@@ -92,12 +105,20 @@ def build_plan(run_dir, jobs, indexes, person, want_image, shared_image=None, sh
             if not shared_image and person:
                 candidates.sort(key=lambda p: not p.name.startswith(str(person) + '-'))
             image = next((str(p.resolve()) for p in candidates if p.is_file() and p.stat().st_size), '')
+            if require_identity and image:
+                from PIL import Image
+                if not shared_image:
+                    source = resolve_material(run_dir, job, 'resume', index=index, require_identity=True)
+                    if not image_matches(Path(image), job, source):
+                        raise ValueError(f'#{index} 图片缺少有效的岗位或简历绑定；请重新渲染或用 --image 指定已核对图片')
+                with Image.open(image, formats=['PNG', 'JPEG']) as attachment:
+                    attachment.verify()
             if not image:
                 reasons_base.append('未找到简历图，将不带图片投递（不跳过）')
         for link in links or ['']:
             skip, reasons = skip_base, list(reasons_base)
             if link:
-                duplicate, reason = apply_guard.should_skip(link, job.get('company') or '')
+                duplicate, reason = apply_guard.should_skip(link, job.get('company') or '', job.get('title') or '')
                 if duplicate:
                     skip = True
                     reasons.append(reason)
@@ -105,32 +126,34 @@ def build_plan(run_dir, jobs, indexes, person, want_image, shared_image=None, sh
                          'title': str(job.get('title') or ''), 'link': link, 'greeting': greeting,
                          'image': image, 'skip': skip, 'skip_reason': '；'.join(reasons),
                          'salary': str(job.get('salary') or ''), 'score': job.get('score'),
-                         'digest': digest})
+                         'digest': digest, 'shared_greeting': shared_greeting is not None,
+                         'attachment_status': 'not_sent' if image else 'not_requested',
+                         'image_digest': file_digest(Path(image)) if image else ''})
     return plan
 
 
 def _group(name):
-    aliases = {'send_button': 'chat_send', 'captcha_flag': 'el_captcha', 'upload_input': 'file_input'}
+    aliases = {'send_button': 'chat_send', 'captcha_flag': 'el_captcha'}
     delivery = getattr(selectors, 'DELIVERY', {})
     return delivery.get(name) or delivery.get(aliases.get(name, '')) or selectors.DETAIL.get(name) or selectors.LOGIN.get(name) or selectors.LOGIN.get(aliases.get(name, '')) or selectors.DETAIL.get(aliases.get(name, '')) or ()
 
 
 def print_plan(plan):
-    print('序号 | 公司 | 岗位 | 薪资 | 分数 | 招呼语前15字 | 图片 | 状态/跳过原因')
+    print('序号 | 公司 | 岗位 | 岗位链接 | 薪资 | 分数 | 招呼语前15字 | 图片 | 状态/跳过原因')
     for item in plan:
         preview = ' '.join(item['greeting'].split())[:15]
-        print(f'#{item["index"]} | {item["company"]} | {item["title"]} | {item["salary"] or "面议"} | '
+        print(f'#{item["index"]} | {item["company"]} | {item["title"]} | {item["link"]} | {item["salary"] or "面议"} | '
               f'{item["score"] if item["score"] is not None else "-"} | {preview} | {item["image"] or "无"} | '
               f'{"跳过" if item["skip"] else "待投"} {item["skip_reason"]}')
-    print('拟执行元素（均来自 zhilian.selectors；登录态流程待联机验证）：')
-    for name in ('apply_button', 'online_resume', 'submit_button', 'chat_button', 'chat_input', 'send_button', 'upload_input', 'applied_flag', 'sent_message', 'captcha_flag'):
+    print('拟执行元素（来自 zhilian.selectors）：')
+    for name in ('apply_button', 'online_resume', 'submit_button', 'chat_continue', 'chat_button', 'chat_input', 'send_button', 'applied_flag', 'sent_message', 'captcha_flag'):
         print(f'  {name}: {_group(name) or "未配置，不能执行该步"}')
-    print('路径 A：立即申请/投递简历 → 选在线简历 → 提交；A 未确认时检查 B：聊一聊/继续沟通 → 填招呼语 → 发送 → 消息回读。')
+    print('路径 A：回读投递成功后可继续沟通；A 无入口时才检查路径 B。图片仅供人工核对。')
 
 
 def _locator(value):
     kind, expression = selectors.split_selector(value)
-    return f'{kind}:{expression}' if kind != 'text' else 'text:' + expression
+    return f'{kind}:{expression}' if kind != 'text' else 'text=' + expression
 
 
 def _find(page, name, timeout=0.3):
@@ -143,7 +166,9 @@ def _find(page, name, timeout=0.3):
         if element:
             # 隐藏的模板和残留节点不能用于点击或成功回读。
             states = getattr(element, 'states', None)
-            if name != 'upload_input' and states is not None and not states.is_displayed:
+            if states is not None and not states.is_displayed:
+                continue
+            if name == 'apply_button' and not any(label in element.text for label in ('立即申请', '立即投递')):
                 continue
             return element, candidate
     return None, ''
@@ -155,9 +180,10 @@ def _click(page, name):
         return False
     _captcha(page)
     print(f'将点击 selectors.{name}: {candidate}；文字={getattr(element, "text", "")[:80]}')
-    element.click()
-    _captcha(page)
-    return True
+    clicked = element.click()
+    if name != 'chat_continue':
+        _captcha(page)
+    return clicked is not False
 
 
 class CaptchaStop(RuntimeError):
@@ -182,10 +208,14 @@ def _applied(page):
 
 def _message_count(page, greeting):
     # 仅检查消息气泡，不在全页 HTML 查输入框的草稿，避免误报发送成功。
+    expected = ' '.join(greeting.split())
     found = 0
     for candidate in _group('sent_message'):
-        bubbles = page.eles(_locator(candidate), timeout=0.3)
-        count = sum(1 for bubble in bubbles if greeting in str(bubble.text))
+        try:
+            bubbles = page.eles(_locator(candidate), timeout=0.3)
+        except Exception:
+            continue
+        count = sum(1 for bubble in bubbles if ' '.join(str(bubble.text).split()) == expected)
         found = max(found, count)
     return found
 
@@ -199,20 +229,87 @@ def _open_path(page) -> str:
     return ''
 
 
-def _upload_image(page, item, note):
-    upload, candidate = _find(page, 'upload_input')
-    if not upload:
-        return note + '；未找到文件输入控件，图片未发送'
-    print(f'将上传 selectors.upload_input: {candidate}')
-    upload.input(item['image'])
-    return note + '；图片已交给上传控件，附件接收未验证'
+def _wait_applied(page, seconds=6.0):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        _captcha(page)
+        if _find(page, 'success_toast', timeout=0.3)[0] or _applied(page):
+            return True
+        time.sleep(0.4)
+    return False
+
+
+def _is_im_page(page):
+    url = urlsplit(str(page.url or ''))
+    return url.scheme == 'https' and url.netloc.lower() == 'i.zhaopin.com' and url.path.rstrip('/') == '/im'
+
+
+def _wait_for_im(page, prior_tabs):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        candidates = []
+        for tab_id in page.browser.tab_ids:
+            if tab_id != page.tab_id and tab_id in prior_tabs:
+                continue
+            target = page if tab_id == page.tab_id else page.get_tab(tab_id)
+            if _is_im_page(target):
+                candidates.append(target)
+        if len(candidates) > 1:
+            return None, None
+        if candidates:
+            target = candidates[0]
+            _captcha(target)
+            editor = target.ele('css:.im-sender__input', timeout=1)
+            if editor and editor.states.is_displayed:
+                return target, editor
+        time.sleep(0.5)
+    return None, None
+
+
+def _send_greeting(page, item):
+    """只在本次「继续沟通」打开的智联会话中发送。"""
+    greeting = (item.get('greeting') or '').strip()
+    if not greeting:
+        return False, '无招呼语'
+    prior_tabs = set(page.browser.tab_ids)
+    if not _click(page, 'chat_continue'):
+        return False, '没有「继续沟通」入口'
+    target, editor = _wait_for_im(page, prior_tabs)
+    if not editor:
+        return False, '无法确认本次打开的智联聊天窗口'
+    if detect_login_state(target) != 'logged_in':
+        raise CaptchaStop('无法确认聊天窗口的登录状态')
+    if _message_count(target, greeting) > 0:
+        return True, '已读到相同招呼语，无需重发'
+    if not _is_im_page(target):
+        return False, '聊天页面已变化'
+    editor.input(greeting, clear=True)
+    if not _is_im_page(target) or not _click(target, 'send_button'):
+        return False, '聊天页面变化或未找到发送按钮'
+    for _ in range(8):
+        time.sleep(0.6)
+        _captcha(target)
+        if _is_im_page(target) and _message_count(target, greeting):
+            return True, '定制招呼语已发送并回读'
+    return False, '已点击发送但未回读到气泡'
+
+
+def _open_checked_job(page, link):
+    if not safe_job_link(link) or page.get(link) is False:
+        raise ValueError('无法打开已确认的智联岗位链接')
+    state = detect_login_state(page)
+    if state != 'logged_in':
+        raise CaptchaStop(f'无法确认岗位页的登录状态：{state}')
+    actual = safe_job_link(str(page.url or ''))
+    if not actual or Path(actual).stem.casefold() != Path(link).stem.casefold():
+        raise ValueError('岗位页导航结果与计划中的岗位不一致')
 
 
 def _deliver_one(page, item, job):
-    page.get(item['link'])
+    _open_checked_job(page, item['link'])
     _captcha(page)
     if _applied(page):
-        return 'applied', '页面原已投递，已核实并补记台账'
+        return _follow_up(page, item, '页面原已投递，已核实并补记台账')
     path = _open_path(page)
     if not path:
         return 'planned', 'A/B 均无可见入口，未点击任何按钮'
@@ -220,18 +317,21 @@ def _deliver_one(page, item, job):
         try:
             if not _click(page, 'apply_button'):
                 return 'unverified', 'A 按钮点击前消失，未执行任何申请'
-            _click(page, 'online_resume')
-            note = 'A 路径已提交'
-            if item.get('image'):
-                note = _upload_image(page, item, note)
-            _click(page, 'submit_button')
-            if _applied(page):
-                return 'applied', 'verified：A 路径已申请/已投递回读通过' + note
-            return 'unverified', 'A 路径已点击但未回读到已投递状态，需人工核对' + note
+            time.sleep(1.2)
+            # 智联真实弹窗：选择在线简历 → 点「投递简历」。
+            online, _ = _find(page, 'online_resume', timeout=1.5)
+            if online and 'is-active' not in (online.attr('class') or ''):
+                online.click()
+                time.sleep(0.3)
+            clicked = _click(page, 'submit_button')
+            if not _wait_applied(page, 8 if clicked else 3):
+                return 'unverified', '未回读到 A 路径的投递成功提示，需人工核对'
         except CaptchaStop:
             raise
         except Exception as exc:
             return 'unverified', f'A 路径执行异常：{exc}；需核对是否实际送达'
+        time.sleep(1.5)  # 等成功弹窗动画结束再点「继续沟通」。
+        return _follow_up(page, item, 'A 路径投递成功（在线简历）')
     # B 路径：必须先能定位输入框或聊一聊按钮，否则不点击。
     try:
         acted = False
@@ -250,16 +350,23 @@ def _deliver_one(page, item, job):
             for _ in range(3):
                 _captcha(page)
                 if _message_count(page, item['greeting']) > before:
-                    note = 'verified：B 路径新消息气泡回读通过'
-                    if item['image']:
-                        note = _upload_image(page, item, note)
-                    return 'sent', note
+                    return 'sent', 'verified：B 路径新消息气泡回读通过'
                 time.sleep(0.5)
         return ('unverified' if acted else 'failed'), ('已点击发送但无气泡回读，需人工核对' if acted else '未找到发送按钮')
     except CaptchaStop:
         raise
     except Exception as exc:
         return 'unverified', f'B 路径执行异常：{exc}；需核对是否实际送达'
+
+
+def _follow_up(page, item, application_note):
+    try:
+        sent, note = _send_greeting(page, item)
+    except CaptchaStop as exc:
+        raise CaptchaStop(f'{application_note}；{exc}') from exc
+    except Exception as exc:
+        sent, note = False, f'沟通过程中断，需核对招呼语是否送达：{exc}'
+    return ('sent' if sent else 'applied'), f'{application_note}；{note}'
 
 
 def _parse_indexes(spec, total):
@@ -277,27 +384,34 @@ def _parse_indexes(spec, total):
     return sorted(result)
 
 
-def _execute(plan, jobs, run_dir, headless):
+def _execute(plan, jobs, run_dir, headless, *, candidate_digest):
     # 惰性导入严格放在 --yes 分支；帮助和演练不会加载 DrissionPage。
-    from DrissionPage import ChromiumPage, ChromiumOptions
-    from zhilian.login_state import detect_login_state
-    options = ChromiumOptions()
-    options.set_user_data_path(str(Path(RUNS_DIR) / 'chrome_user_data'))
-    if headless:
-        options.headless()
-    page = ChromiumPage(options)
+    from zhilian.auth import open_browser
+    # 与抓取阶段复用同一个浏览器用户目录。
+    user_data_dir = Path(RUNS_DIR) / 'chrome_user_data'
+    params_path = Path(crawl_params_path(run_dir))
+    if params_path.exists():
+        params = json.loads(params_path.read_text(encoding='utf-8'))
+        if not isinstance(params, dict):
+            raise ValueError('crawl_params.json 必须是对象')
+        if params.get('user_data_dir'):
+            if not isinstance(params['user_data_dir'], str):
+                raise ValueError('crawl_params.json 的 user_data_dir 必须是路径字符串')
+            user_data_dir = Path(params['user_data_dir'])
+    page = open_browser(user_data_dir, headless=headless)
     results = []
     halted = False
-    state = detect_login_state(page)
-    if state in ('captcha', 'need_login', 'unknown'):
-        reason = {'captcha': '验证码拦截', 'need_login': '登录态失效',
-                  'unknown': '登录态无法确认（需人工核对）'}[state]
-        for item in plan:
-            results.append({**item, 'status': 'blocked', 'note': reason})
-        print(f'汇总：blocked={len(plan)}（{reason}，未执行任何投递）')
-        page.quit()
-        return 4
     try:
+        if page.get('https://www.zhaopin.com/') is False:
+            state = 'unknown'
+        else:
+            time.sleep(2)  # 等首页渲染登录标记。
+            state = detect_login_state(page)
+        if state != 'logged_in':
+            reason = f'无法确认智联登录状态：{state}'
+            write_json(apply_log_path(run_dir), [{**item, 'status': 'blocked', 'note': reason} for item in plan])
+            print(f'汇总：blocked={len(plan)}（{reason}）')
+            return 4
         for item in plan:
             if item['skip']:
                 results.append({**item, 'status': 'skipped', 'note': item['skip_reason']})
@@ -305,21 +419,24 @@ def _execute(plan, jobs, run_dir, headless):
             if halted:
                 results.append({**item, 'status': 'skipped', 'note': '验证码导致整批停止'})
                 continue
-            # 确认后材料被改/重渲染：摘要不一致就停下，不发送未核对的内容。
-            now_digest = material_digest(run_dir, jobs[item['index'] - 1], index=item['index'])
-            if item.get('digest') and now_digest != item['digest']:
-                results.append({**item, 'status': 'blocked',
-                                'note': '材料在计划确认后发生变化（重渲染/手改），请重新演练核对'})
-                continue
-            # 每条前重读台账，防同批后续公司和岗位重复发送。
-            duplicate, reason = apply_guard.should_skip(item['link'], item['company'])
-            if duplicate:
-                results.append({**item, 'status': 'skipped', 'note': reason})
-                continue
-            # 动作前先落 pending：进程中断时，下一次运行会把它当阻塞项。
-            entry_id = apply_guard.record_pending(item['link'], item['company'], item['title'], item['greeting'])
+            job = jobs[item['index'] - 1]
             try:
-                status, note = _deliver_one(page, item, jobs[item['index'] - 1])
+                changed = (file_digest(Path(qualified_jobs_path(run_dir))) != candidate_digest
+                           or (not item['shared_greeting'] and
+                               _greeting(run_dir, item['index'], job, require_identity=True) != item['greeting'])
+                           or (item['image'] and file_digest(Path(item['image'])) != item['image_digest'])
+                           or material_digest(run_dir, job, index=item['index']) != item['digest'])
+            except (OSError, ValueError, RuntimeError):
+                changed = True
+            if changed:
+                results.append({**item, 'status': 'blocked', 'note': '本轮岗位或材料发生变化，请重新演练核对'})
+                continue
+            entry_id = apply_guard.record_pending(item['link'], item['company'], item['title'], item['greeting'])
+            if entry_id is None:
+                results.append({**item, 'status': 'skipped', 'note': '台账已有同岗位记录或其他进程已登记'})
+                continue
+            try:
+                status, note = _deliver_one(page, item, job)
             except CaptchaStop as exc:
                 status, note, halted = 'blocked', str(exc), True
             except Exception as exc:
@@ -328,12 +445,12 @@ def _execute(plan, jobs, run_dir, headless):
                                       item['greeting'], status=status, note=note)
             results.append({**item, 'status': status, 'note': note})
             print(f'#{item["index"]} {status}: {note}')
-            Path(apply_log_path(run_dir)).parent.mkdir(parents=True, exist_ok=True)
-            Path(apply_log_path(run_dir)).write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding='utf-8')
+            write_json(apply_log_path(run_dir), results)
             if not halted:
                 time.sleep(random.uniform(*INTERVAL_SECONDS))
     finally:
         page.quit()
+    write_json(apply_log_path(run_dir), results)
     success = sum(r['status'] in ('applied', 'sent') for r in results)
     skipped = sum(r['status'] == 'skipped' for r in results)
     planned = sum(r['status'] == 'planned' for r in results)
@@ -344,7 +461,8 @@ def _execute(plan, jobs, run_dir, headless):
           f'受阻 blocked={blocked} / 失败={failed} / 未确认 unverified={unverified}')
     if blocked:
         return 4
-    return 3 if failed or unverified else 0
+    follow_up_required = any(r['status'] == 'applied' or (r['image'] and r['status'] == 'sent') for r in results)
+    return 3 if failed or unverified or follow_up_required else 0
 
 
 def main(argv=None) -> int:
@@ -368,7 +486,9 @@ def main(argv=None) -> int:
             return 2
     try:
         root = Path(args.run_dir).resolve()
-        jobs = json.loads(Path(qualified_jobs_path(root)).read_text(encoding='utf-8'))
+        candidates = Path(qualified_jobs_path(root)).read_bytes()
+        candidate_digest = hashlib.sha256(candidates).hexdigest()
+        jobs = json.loads(candidates.decode('utf-8'))
         if not isinstance(jobs, list) or any(not isinstance(job, dict) for job in jobs):
             raise ValueError('qualified_jobs.json 必须是岗位对象列表')
         indexes = _parse_indexes(args.only, len(jobs))
@@ -383,7 +503,7 @@ def main(argv=None) -> int:
         profile_file = Path(profile_path(root))
         profile = json.loads(profile_file.read_text(encoding='utf-8')) if profile_file.exists() else {}
         plan = build_plan(root, jobs, indexes, profile.get('name', ''), not args.no_image, args.image, args.greeting,
-                          sort_by=args.sort)
+                          sort_by=args.sort, require_identity=args.yes)
         resume = Path(resume_text_path(root))
         evidence = resume.read_text(encoding='utf-8') if resume.exists() else ''
         facts = json.dumps(profile, ensure_ascii=False)
@@ -407,7 +527,7 @@ def main(argv=None) -> int:
         if not any(not item['skip'] for item in plan):
             print(f'汇总：成功 verified=0 / 跳过={len(plan)} / 失败=0 / 未确认 unverified=0')
             return 0
-        return _execute(plan, jobs, root, args.headless)
+        return _execute(plan, jobs, root, args.headless, candidate_digest=candidate_digest)
     except apply_guard.LedgerCorrupt as exc:
         print(f'台账损坏，已停止且未覆盖原文件：{exc}', file=sys.stderr)
         return 3

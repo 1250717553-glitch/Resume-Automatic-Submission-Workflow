@@ -54,7 +54,7 @@ class LLMConfig:
     provider: str = 'openai'
     base_url: str = 'https://api.openai.com/v1'
     model: str = 'gpt-4o-mini'
-    api_key: str = ''
+    api_key: str = field(default='', repr=False)
     timeout: float = 120
     max_retries: int = 1
     max_tokens: int = 4096
@@ -129,8 +129,12 @@ def resolve(stage=None, config_path=None, env=None, warnings_out=None, **overrid
     env = os.environ if env is None else env
     data = {}
     if config_path is None:
-        data.update(load_config(user_config_path()))
-        data.update(load_config(CONFIG_PATH))
+        env_path = (env.get('ZHAOPIN_LLM_CONFIG') or '').strip()
+        if env_path:
+            data.update(load_config(env_path))
+        else:
+            data.update(load_config(user_config_path()))
+            data.update(load_config(CONFIG_PATH))
     else:
         data.update(load_config(config_path))
     stages = data.get('stages', {})

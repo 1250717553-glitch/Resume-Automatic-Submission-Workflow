@@ -32,6 +32,7 @@ python scripts/pipeline.py [简历文件] [选项]
 | `--dry-run` | 只打印将执行的命令，不执行（预检也跳过实际调用） |
 | `--force` | 允许覆盖已有产物（parse / materials） |
 | `--match-mode quick\|deep` | 匹配模式；quick 只做规则评分，deep 追加 LLM 逐岗分析 |
+| `--csv PATH` | 显式指定历史岗位 CSV，默认使用本轮已完成采集的文件 |
 | `--top-n N` | deep 模式预筛岗位数（默认 30） |
 | `--workers N` | 并发线程数（deep / materials） |
 | `--only 1,3-5` | 只处理指定序号（materials / verify / render） |
@@ -49,14 +50,14 @@ python scripts/pipeline.py [简历文件] [选项]
 
 **计划语义（重要）**
 
-- `--from match` 会**隐含**把终点展开到 `merge`：match 的产出必须经 deep/merge 才成为投递候选池。
+- quick 的 `--from match` 只做规则匹配并发布候选池。deep 的 `--from match` 在未指定 `--to` 时追加 deep 和 merge。
 - 只给 `--from` 不给 `--to` 时，只跑一个阶段。这是刻意的：避免“以为只重跑匹配，结果把爬虫又跑一遍”。
 - 任何阶段失败即停，并打印从该阶段续跑的命令。
 
 **自动衔接**
 
 - `materials` 跑完自动调用 `write_application_md.py` 落 Markdown；
-- `render` 跑完自动调用 `verify_image.py` 检查图片；
+- `render` 在登记图片来源前检查本次渲染的图片；
 - 只要有 LLM 阶段，开始前先跑 `llm_check --no-call`，缺配置直接退出 3。
 
 ---
@@ -203,9 +204,10 @@ python scripts/deliver/apply.py <run_dir> [--yes] [--only 1,3-5 | --company 公�
 ```
 
 - **不带 `--yes`**：只打印计划（序号/公司/岗位/招呼语前 15 字/图片路径/跳过原因），绝不启动浏览器，退出 0。
-- **带 `--yes`**：打开岗位详情 → 点「立即申请/投递简历」→ 若可沟通则进 IM 发招呼语 → 上传简历图（可选）→ 回读校验 → 记账；逐条随机 3-5s；失败继续并记录。
-- 去重：`.state/sent_ledger.json` 双重判重（规范化 link + 公司名归一）。
-- 验证码：打印提示并暂停。
+- **带 `--yes`**：核对岗位、登录和当前材料，持锁登记后执行申请或 IM。申请已确认但招呼语仍待核对时记为 `applied`，退出 3。
+- `--image` 指定供人工核对的图片，`--no-image` 从计划移除图片。当前投递支持站内简历和文字招呼语。计划包含图片且已完成站内动作时，图片记为 `not_sent`，退出 3，便于继续处理附件。
+- 去重：`.state/sent_ledger.json` 按岗位详情标识和公司、职位进行查重，检查和登记共用同一把锁。
+- 安全验证和登录异常会阻止后续动作，已登记的结果需要核对。
 
 ---
 
@@ -222,20 +224,19 @@ python scripts/deliver/apply.py <run_dir> [--yes] [--only 1,3-5 | --company 公�
 | render 中文方块 | 缺中文字体 | 装雅黑/黑体，或改字体候选列表 |
 | `TEAM_TASK_STALE_REVISION`（团队协作时） | 任务 revision 过期 | 重新 `team_task_get` 拿最新 revision |
 
-## 15. 评审整改后的行为变化（2026-12-01）
+## 15. 运行参数与材料兼容说明
 
-- **运行目录版本化**：同一秒内多次建目录时自动加 `-1`、`-2` 后缀；`runs/LATEST.txt` 指向最后一次成功创建的目录，相对路径按指针所在目录解析。
-- **模型配置按阶段生效**：`--stage-model STAGE=MODEL` 只作用于对应阶段（infer/match/deep/materials/verify），不再被全局 `--model` 覆盖；`llm_check --stages m1,m2` 预检的正是流水线实际会调用的阶段。
-- **merge 的失败必须是非零**：缺 `intermediate/deep_results.json` 退 **2**；规则否决/深析否决后没有任何候选退 **4**（不再写空池当成功）。规则否决（`cannot_apply` / `tier4`）优先于 deep 高分；deep 明确"不投"不会被分数阈值救回。
-- **dry-run 不造目录**：`run_matcher --dry-run`、`pipeline --dry-run`、`crawl_jobs --dry-run`（无 `--dump-html` 时打印抓取计划）都能在运行目录不存在时给出计划并退 0；`--count 0` 表示只探测不写数据，负数退 2。
-- **投递 A/B 单路径**：一键投递（A）失败不会自动回退到 IM（B）；每条动作前写 `pending`，崩溃后该岗位保持阻塞，不会自动重投；台账损坏或锁超时退 **3**，登录缺失/验证码/全部 `blocked` 退 **4**；`--image` 不存在或为空退 **2**。
-- **材料按身份归属**：`materials/resume_{i}_*.json` 带 `meta.job_id`，`materials/greeting_{i}_*.txt` 与 `deliver/#i-*/` 目录通过 `job_id.txt` 标记绑定当前候选池身份；筛选/重新合并导致序号变化时，`write_application_md`、`apply`、`verify_no_fabrication` 会按身份找回，找不到或身份不符直接报错，不会把别的岗位简历/图片挂上去。
-- **反造假报告**：新增 `missing_materials`、`missing_deliverables`、`deliverable_checked`；`deliver/` 目录存在时，`岗位信息+招呼语.md` 或长图缺失会影响 `ok`（此前只查中间 JSON，空转也能报 ok）。数字按 token 级比对并保留单位（`25%` 不等于 `5%`）。
-- **字体**：Windows/macOS/Linux 常见中文字体自动探测（含 `fc-match` 兜底），全部缺失时**报错中止**，不再静默用默认字体产出乱码长图。
-- **抓取**：`keywords`/`cities`/`max_pages`/`count_per_keyword` 非法时在启动浏览器前退 2；历史 CSV 仍参与去重，但已去重岗位不占本轮 `--count` 名额；`--dry-run` 无 `--dump-html` 时只打印计划（含 `min_count/filters/unsupported`）。
-- **多链接与优先级**：`apply.py` 对 `links[]` 每个链接单独一行、单独台账；`--sort score` 按岗位分数从高到低，默认 `--sort index` 保持候选池顺序。
-- **材料摘要**：`apply.py` 计划阶段与执行前各算一次 `material_digest`；计划后材料被重渲染/手改会 `blocked`（不发送）。
-- **登录态**：`apply.py` 用 `detect_login_state` 判 `captcha/need_login/logged_in/unknown`；后三态中 `unknown` 同样停机退 4。
-- **反造假核查**：`verify_no_fabrication.py` 支持 `--material PATH`（可多次，相对运行目录）、`--deliver-cell N`、`--no-text`、`--json`；只核落盘文件，缺件 `ok=false`；显式文件模式不要求候选池存在。
-- **DeepSeek**：`detect_provider` 识别 url/model 含 deepseek；默认 `https://api.deepseek.com/v1` + `deepseek-chat`，key 读 `DEEPSEEK_API_KEY`（也接受 `ZHAOPIN_LLM_API_KEY`）。
-- **parse 原子性**：先完成结构化与校验，再原子写 `state/resume_text.txt` 与 `profile.json`。
+- `ZHAOPIN_RUNS_DIR` 可指定运行根目录。`pipeline.py` 创建本轮目录，解析成功后更新 `LATEST.txt`，同一次执行继续使用本轮目录。
+- `--stage-model STAGE=MODEL` 支持 `parse`、`infer`、`deep`、`materials`。模型预检按实际调用阶段读取配置。`--api-key` 通过子进程环境传入，推荐直接设置 `ZHAOPIN_LLM_API_KEY`。
+- `--count 0` 表示不限制采集数量。`--top-n 0` 表示不选择深度候选。空合并退出 4，并发布空候选池。
+- `verify --pre-render` 只检查材料，PNG 由渲染阶段生成和验证。只需要招呼语时可以指定 `--greeting-mode default --resume-mode skip`。
+- 旧目录仍可演练。实际执行前，旧材料可按当前岗位重新生成和渲染，也可通过 `--greeting` 明确指定已核对的招呼语。
+- `--sort score` 使用候选池保存的分数。`links[]` 中同一岗位的不同详情链接会在台账中合并去重。
+
+### 智联投递与沟通
+
+- 详情页的「立即投递」打开简历弹窗。选择在线简历后，用弹窗中的「投递简历」按钮提交并回读成功提示。
+- 回读确认投递成功后，可从成功弹窗的「继续沟通」进入本次打开的 `https://i.zhaopin.com/im` 会话，发送定制招呼语并检查消息气泡。申请结果未确认时停止该岗位流程，保留台账供核对。
+- `apply.py` 复用 `state/crawl_params.json` 的 `user_data_dir`。登录态无法确认或触发安全验证时记录受阻，退出 4。
+
+完整数据流和模块职责见 [架构说明](architecture.md)。

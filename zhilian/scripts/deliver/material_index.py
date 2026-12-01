@@ -13,6 +13,7 @@ import unicodedata
 
 from paths import materials_dir, deliver_dir, qualified_jobs_path
 from zhilian.parsers import normalize_link
+from utils.log import write_json, write_text
 
 
 class MaterialMismatch(ValueError):
@@ -72,12 +73,40 @@ def _material_files(run_dir, kind: str, index: int):
                   if p.name.startswith(f'{kind}_{index}_') and p.suffix == suffix)
 
 
-def resolve_material(run_dir, job: dict, kind: str, index: int | None = None) -> Path | None:
-    """返回该岗位的 resume/greeting 材料；序号漂移或有歧义时明确报错。
+def job_metadata(job: dict) -> dict:
+    return {key: str(job.get(key) or '') for key in ('job_id', 'link', 'title', 'company')}
 
-    index 仅作为旧数据兜底：只有 qualified_jobs.json 不存在时才允许按调用方给的
-    序号取材料；池子里查不到该岗位，视为真正的错配，必须重新生成。
-    """
+
+def file_digest(path: Path) -> str:
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def mark_generated_file(path: Path, job: dict, *, source_digest: str | None = None) -> None:
+    write_json(path.with_suffix(path.suffix + '.meta.json'), {
+        'job': job_metadata(job), 'sha256': file_digest(path), 'source_digest': source_digest,
+    })
+
+
+def _file_metadata(path: Path) -> dict | None:
+    sidecar = path.with_suffix(path.suffix + '.meta.json')
+    if not sidecar.is_file():
+        return None
+    value = json.loads(sidecar.read_text(encoding='utf-8'))
+    if not isinstance(value, dict) or not isinstance(value.get('job'), dict):
+        raise MaterialMismatch(f'{sidecar.name} 的材料标记无效')
+    return value
+
+
+def image_matches(path: Path, job: dict, source: Path | None) -> bool:
+    meta = _file_metadata(path)
+    return bool(meta and source is not None and _same(meta['job'], job)
+                and meta.get('source_digest') == file_digest(source)
+                and meta.get('sha256') == file_digest(path))
+
+
+def resolve_material(run_dir, job: dict, kind: str, index: int | None = None, *, require_identity=False) -> Path | None:
+    """When several filenames share a display index, select by verified job identity."""
     if kind not in ('resume', 'greeting'):
         raise ValueError(f'未知材料类型：{kind}')
     canonical = canonical_index(run_dir, job)
@@ -85,28 +114,31 @@ def resolve_material(run_dir, job: dict, kind: str, index: int | None = None) ->
         if Path(qualified_jobs_path(run_dir)).is_file():
             raise MaterialMismatch(f'岗位不在当前 qualified_jobs.json 中：{job.get("title") or ""}')
         if index is None:
-            raise MaterialMismatch('缺少 qualified_jobs.json，无法按身份定位材料；请先跑 matcher --merge')
-        index = index
+            raise MaterialMismatch('缺少 qualified_jobs.json，无法按身份定位材料；请先跑 matcher')
     else:
         index = canonical
-    matches = _material_files(run_dir, kind, index)
-    if len(matches) > 1:
-        raise MaterialMismatch(f'#{index} 存在重复 {kind} 材料，请先清理：{matches}')
-    path = matches[0] if matches else None
-    if path is None or kind != 'resume':
-        return path
-    # resume 带 meta：身份不符说明材料是按旧序号生成的，宁可报错也不挂错简历。
-    try:
-        bundle = json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return path
-    meta = bundle.get('meta') if isinstance(bundle, dict) else None
-    if isinstance(meta, dict) and str(meta.get('job_id') or '').strip():
-        target = str(job.get('job_id') or '').strip()
-        if target and str(meta['job_id']).strip() != target:
-            raise MaterialMismatch(
-                f'{path.name} 属于 job_id={meta["job_id"]}，与目标 {target} 不一致；请重新 gen_materials --force')
-    return path
+    paths = _material_files(run_dir, kind, index)
+    matched, legacy = [], []
+    for path in paths:
+        if kind == 'resume':
+            bundle = json.loads(path.read_text(encoding='utf-8'))
+            if not isinstance(bundle, dict):
+                raise MaterialMismatch(f'{path.name} 的简历结构无效')
+            identity = bundle.get('meta')
+        else:
+            meta = _file_metadata(path)
+            identity = meta['job'] if meta else None
+        if not isinstance(identity, dict) or not any(_identity(identity)):
+            legacy.append(path)
+        elif _same(identity, job):
+            matched.append(path)
+    if not require_identity and len(paths) == 1 and legacy:
+        return legacy[0]
+    if len(matched) == 1:
+        return matched[0]
+    if paths:
+        raise MaterialMismatch(f'#{index} 的 {kind} 材料缺少唯一岗位身份，请重新生成或明确指定已核对的材料')
+    return None
 
 
 def material_digest(run_dir, job: dict, index: int | None = None) -> str:
@@ -117,7 +149,7 @@ def material_digest(run_dir, job: dict, index: int | None = None) -> str:
         if path is None or not Path(path).is_file():
             parts.append(f'{kind}:missing')
             continue
-        parts.append(f'{kind}:{hashlib.sha256(Path(path).read_bytes()).hexdigest()}')
+        parts.append(f'{kind}:{file_digest(Path(path))}')
     return hashlib.sha256('|'.join(parts).encode('utf-8')).hexdigest()
 
 
@@ -127,10 +159,9 @@ def write_job_marker(run_dir, index: int, job: dict) -> Path:
     folder = Path(job_directory(run_dir, index, job))
     folder.mkdir(parents=True, exist_ok=True)
     marker = folder / 'job_id.txt'
-    marker.write_text(str(job.get('job_id') or '') + '\n' + _link(job.get('link')) + '\n'
+    write_text(marker, str(job.get('job_id') or '') + '\n' + _link(job.get('link')) + '\n'
                       + str(job.get('title') or '') + '\n' + str(job.get('company') or '') + '\n'
-                      + material_digest(run_dir, job, index=index) + '\n',
-                      encoding='utf-8')
+                      + material_digest(run_dir, job, index=index) + '\n')
     return marker
 
 

@@ -96,7 +96,7 @@ python scripts/pipeline.py 简历.pdf --to render             # 真跑 parse→�
 
 ### 路径 B：分段跑（最常用，便于排错）
 
-`pipeline.py` **默认只跑 `--from` 这一个阶段**，跑完就停：
+`pipeline.py` **默认按 `--from` 运行一个阶段**。深度模式从 `match` 开始时默认续到 `merge`：
 
 ```bash
 python scripts/pipeline.py 简历.pdf                    # 只解析简历
@@ -133,7 +133,7 @@ python scripts/deliver/apply.py runs/2026-12-01_13-00-00 --yes --only 1,3-5
 | 设计 | 说明 |
 |---|---|
 | **永不自动投递** | `pipeline.py` 只打印投递命令；`apply.py` 不带 `--yes` 只打印计划并退出 0 |
-| **投递台账** | `.state/sent_ledger.json` 按「规范化链接 + 公司名归一」双重去重，同一岗位/同一公司不会重复骚扰 |
+| **投递台账** | `.state/sent_ledger.json` 按智联岗位标识及归一化公司、职位去重，浏览器动作前持锁登记 |
 | **招呼语守卫** | 拦截客套词、就业类型（实习/全职/出勤）、未在 JD 出现的学校专业、前 15 字身份标签、反问句、简历里没有出处的数字 |
 | **反造假校验** | `verify_no_fabrication` 把材料里出现的每个技术名词与简历原文比对，无出处即列为嫌疑并退出 1 |
 | **可追溯** | 每次运行独立目录 + `LATEST.txt` 指针；LLM 调用逐条记 `llm_usage.jsonl`（模型/阶段/token/耗时） |

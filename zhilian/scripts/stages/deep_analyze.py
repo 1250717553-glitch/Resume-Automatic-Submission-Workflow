@@ -54,7 +54,9 @@ def main(argv=None) -> int:
         return 1
     candidates = _read_json(str(cand_path))
     if not candidates:
-        print('[deep] 候选为空，跳过')
+        _write_json(str(Path(intermediate_dir(run_dir)) / 'deep_results.json'), {})
+        _write_json(match_analysis_path(run_dir), {})
+        print('[deep] 候选为空，已写本轮空结果')
         return 0
 
     prof_path = profile_path(run_dir)

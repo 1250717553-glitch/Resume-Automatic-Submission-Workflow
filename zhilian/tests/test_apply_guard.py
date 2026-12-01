@@ -119,3 +119,13 @@ def test_numeric_tokens_keep_units_and_do_not_substring_match():
     tokens = _number_tokens('QPS 从 800 提升到 3200，转化率 25%，面试 5 轮')
     assert '800' in tokens and '3200' in tokens and '25%' in tokens
     assert '5' in tokens and '25' not in tokens
+
+
+def test_two_workers_cannot_reserve_job_aliases(ledger):
+    from concurrent.futures import ThreadPoolExecutor
+    paths = ['https://jobs.zhaopin.com/CC123456789J123456789.htm',
+             'https://www.zhaopin.com/jobdetail/CC123456789J123456789.htm']
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        claims = list(workers.map(lambda url: guard.record_pending(url, '示例', '开发', '合成内容'), paths))
+    assert sum(claim is not None for claim in claims) == 1
+    assert len(guard.load_ledger(strict=True)['entries']) == 1

@@ -70,6 +70,9 @@ def test_verify_no_text_and_deliver_cell(run):
     folder.mkdir()
     (folder / '岗位信息+招呼语.md').write_text('# 岗位信息\n\n熟悉 Kubernetes 与接口设计。', encoding='utf-8')
     (folder / '候选人.png').write_bytes(b'png')
+    assert verify_no_fabrication.main([str(run), '--deliver-cell', '1', '--no-text']) == 1
+    from PIL import Image
+    Image.new('RGB', (32, 32), 'white').save(folder / '候选人.png')
     assert verify_no_fabrication.main([str(run), '--deliver-cell', '1', '--no-text']) == 0
     assert verify_no_fabrication.main([str(run), '--deliver-cell', '1']) == 1  # 文本含 Kubernetes 无出处
 
