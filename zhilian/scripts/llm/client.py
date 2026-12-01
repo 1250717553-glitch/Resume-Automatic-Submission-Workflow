@@ -182,7 +182,7 @@ def chat_json(prompt='', *, system=None, messages=None, stage=None, run_dir=None
             return extract_json(raw)
         except LLMError as exc:
             if attempt == max_retries:
-                raise LLMError(f'无法取得合法 JSON，最后原文（截断）：{raw[:500]}') from exc
+                raise LLMError('模型返回无法解析为合法 JSON') from exc
             conversation.extend([{'role': 'assistant', 'content': raw[:8000]}, {'role': 'user', 'content': '上面的输出无法解析，请修正为合法 JSON，只输出 JSON 本身，不加解释或代码围栏。'}])
 
 

@@ -31,8 +31,8 @@ def test_cross_csv_dedupe(tmp_path):
 def test_duplicate_boundary():
     jobs = [{'job_id': str(i)} for i in range(10)]
     assert duplicate_ratio(jobs, {f'id:{i}' for i in range(8)}) == .8
-    assert should_skip_remaining_pages(10, 8)
-    assert not should_skip_remaining_pages(10, 7)
+    assert should_skip_remaining_pages(10, 10)
+    assert not should_skip_remaining_pages(10, 8)
     assert not should_skip_remaining_pages(0, 0)
     assert duplicate_ratio([], set()) == 0
 

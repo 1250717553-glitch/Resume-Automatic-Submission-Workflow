@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from matcher.scoring import classify
+from zhilian.parsers import safe_job_link
 
 # tier → 展示标题/颜色/说明
 _TIER_META = {
@@ -69,7 +70,7 @@ def _card(job: dict) -> str:
     meta_bits.append(f'💰 {salary}')
     if category:
         meta_bits.append(f'🏷️ {category}')
-    link = job.get('link') or ''
+    link = safe_job_link(str(job.get('link') or ''))
     link_html = f'<a href="{_esc(link)}" target="_blank" rel="noopener">查看岗位</a>' if link else ''
 
     return f'''

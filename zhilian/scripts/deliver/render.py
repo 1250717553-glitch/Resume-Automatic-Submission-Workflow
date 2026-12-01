@@ -1,12 +1,15 @@
 """用 Pillow 纯绘制中文简历长图，不需要浏览器。"""
 import argparse
+from io import BytesIO
 import json
 from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from stages.gen_materials import load_jobs, parse_only, safe_name
-from deliver.write_application_md import job_directory, find_material
+from deliver.write_application_md import job_directory
+from deliver.material_index import file_digest, mark_generated_file, resolve_material
+from verify.verify_image import inspect_image
 
 
 FONT_CANDIDATES = (
@@ -17,34 +20,24 @@ FONT_CANDIDATES = (
     '/System/Library/Fonts/STHeiti Medium.ttc',
     '/usr/share/fonts/truetype/wqy/wqy-microhei.ttc', '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
     '/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc', '/usr/share/fonts/truetype/noto/NotoSerifCJK-Regular.ttc',
-    '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
 )
-
-
-def _find_font() -> str:
-    for candidate in FONT_CANDIDATES:
-        if Path(candidate).is_file():
-            return candidate
-    # 免安装字体探测（fontconfig），没有就直接失败，避免产出不可读的长图。
-    import subprocess
-    for family in ('Noto Sans CJK SC', 'WenQuanYi Micro Hei', 'Microsoft YaHei', 'PingFang SC'):
-        try:
-            out = subprocess.run(['fc-match', '-f', '%{file}', family], capture_output=True, text=True, timeout=5)
-        except (OSError, subprocess.SubprocessError):
-            break
-        if out.returncode == 0 and out.stdout.strip() and Path(out.stdout.strip()).is_file():
-            return out.stdout.strip()
-    raise RuntimeError('未找到可用的中文字体（尝试 msyh/PingFang/Noto/WQY）；'
-                       '请安装中文字体或把字体文件放到系统字体目录，渲染已中止以免生成不可读长图。')
 
 
 def load_fonts():
     from PIL import ImageFont
-    path = _find_font()
-    try:
-        return {size: ImageFont.truetype(path, size) for size in (30, 36, 52)}
-    except OSError as exc:
-        raise RuntimeError(f'字体文件无法加载：{path}（{exc}）') from exc
+    for candidate in FONT_CANDIDATES:
+        if not Path(candidate).is_file():
+            continue
+        try:
+            font = ImageFont.truetype(candidate, 30)
+        except OSError:
+            continue
+        if bytes(font.getmask('中')) != bytes(font.getmask('文')):
+            return {30: font, 36: ImageFont.truetype(candidate, 36), 52: ImageFont.truetype(candidate, 52)}
+    # PyMuPDF is already required by the PDF reader and includes a CJK font.
+    import pymupdf
+    font_bytes = pymupdf.Font(fontname='cjk').buffer
+    return {size: ImageFont.truetype(BytesIO(font_bytes), size) for size in (30, 36, 52)}
 
 
 def render_profile(profile, target):
@@ -133,19 +126,26 @@ def main(argv=None):
         jobs = load_jobs(args.run_dir)
         count, failed = 0, []
         for index in parse_only(args.only, len(jobs)):
-            source = find_material(args.run_dir, 'resume', index, '.json')
+            job = jobs[index - 1]
+            source = resolve_material(args.run_dir, job, 'resume', index=index)
             if source is None:
                 if args.only:
                     failed.append(index)
                 continue
             try:
+                source_digest = file_digest(source)
                 profile = json.loads(source.read_text(encoding='utf-8'))['optimized_resume']
                 name = args.name or profile.get('name')
                 if not name:
                     raise ValueError('缺少姓名，请传 --name')
-                job = jobs[index - 1]
                 target = job_directory(args.run_dir, index, job) / f'{safe_name(name)}-{safe_name(job.get("title"))}.png'
                 size = render_profile(profile, target)
+                if source_digest != file_digest(source):
+                    raise ValueError('渲染期间简历材料发生变化，请重新渲染')
+                issues = inspect_image(target)['issues']
+                if issues:
+                    raise ValueError('；'.join(issues))
+                mark_generated_file(target, job, source_digest=source_digest)
                 print(f'{target} {size[0]}x{size[1]}')
                 count += 1
             except Exception as exc:

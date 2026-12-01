@@ -9,6 +9,8 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from paths import profile_path, qualified_jobs_path, resume_text_path, materials_dir
 from llm.client import chat_json, map_concurrent
+from deliver.material_index import job_metadata, mark_generated_file
+from utils.log import write_text
 from stages.parse_resume import normalize_profile, prompt_template, write_json
 
 RULE = '只能重排/精简/关键词对齐，不得新增原文没有的经历、技能、数字。'
@@ -113,7 +115,8 @@ def main(argv=None):
                         text = value.get('greeting') if isinstance(value, dict) else value
                         if not isinstance(text, str) or not text.strip():
                             raise ValueError('招呼语为空或结构无效')
-                    greeting.write_text(text.strip(), encoding='utf-8')
+                    write_text(greeting, text.strip())
+                    mark_generated_file(greeting, job)
                 except Exception as exc:
                     failures.append('greeting: ' + str(exc))
             if args.resume_mode == 'ai' and (args.force or not resume.exists()):
@@ -129,8 +132,7 @@ def main(argv=None):
                         logging.warning('#%s %s', index, warning)
                         suggestions.append(warning)
                     write_json(resume, {
-                        'meta': {'job_id': str(job.get('job_id') or ''), 'title': str(job.get('title') or ''),
-                                 'company': str(job.get('company') or ''), 'link': str(job.get('link') or '')},
+                        'meta': job_metadata(job),
                         'optimized_resume': optimized, 'suggestions': suggestions,
                     })
                 except Exception as exc:

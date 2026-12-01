@@ -32,7 +32,7 @@ def test_pipeline_without_llm_key_prechecks_and_does_not_create_run(tmp_path):
     runs = tmp_path / 'runs'
     before = sorted(p.name for p in runs.iterdir()) if runs.exists() else []
     result = run([str(ROOT / 'scripts' / 'pipeline.py'), 'resume.md', '--to', 'parse'],
-                 ZHAOPIN_RUNS_DIR=str(runs))
+                 ZHAOPIN_RUNS_DIR=str(runs), ZHAOPIN_LLM_CONFIG=str(tmp_path / 'no-such-config.json'))
     assert result.returncode == 3, result.stdout + result.stderr
     after = sorted(p.name for p in runs.iterdir()) if runs.exists() else []
     assert before == after

@@ -360,14 +360,15 @@ DETAIL: dict[str, tuple[str, ...]] = {
         "css:.btn-apply",
         "css:button[class*='apply']",
         "css:a[class*='apply']",
+        "css:.a-button.a--bordered.a--filled",
         "xpath://*[contains(text(),'立即申请')]",
-        "xpath://*[contains(text(),'投递简历')]",
         "xpath://*[contains(text(),'立即投递')]",
         "xpath://*[contains(text(),'继续沟通')]",
         "xpath://*[contains(text(),'聊一聊')]",
     ),
     # IM 输入框 / 发送按钮（存在即说明「可沟通」）
     "chat_input": (
+        "css:.im-sender__input",
         "css:.chat-input textarea",
         "css:textarea[class*='chat']",
         "css:.im-input textarea",
@@ -375,6 +376,7 @@ DETAIL: dict[str, tuple[str, ...]] = {
         "css:textarea",
     ),
     "chat_send": (
+        "css:.im-sender__send-btn",
         "css:.chat-send",
         "css:button[class*='send']",
         "xpath://*[contains(text(),'发送')]",
@@ -386,11 +388,23 @@ DETAIL: dict[str, tuple[str, ...]] = {
         "css:[class*='upload']",
         "xpath://*[contains(text(),'上传简历')]",
     ),
+    # 投递成功后的「继续沟通」，可直接进入 IM 发定制招呼语
+    "chat_continue": (
+        "xpath://*[contains(text(),'继续沟通')]",
+        "xpath://*[contains(text(),'和TA聊聊')]",
+    ),
+    # 成功弹窗（比「已投递」标记更及时）
+    "success_toast": (
+        "已向对方发送简历和打招呼语",
+        "已向对方发送简历和招呼语",
+        "投递成功",
+    ),
     # 已投递标志（避免重复投递）
     "applied_flag": (
-        "xpath://*[contains(text(),'已投递')]",
-        "xpath://*[contains(text(),'已申请')]",
-        "css:.applied",
+        "已投递",
+        "已申请",
+        "css:button.applied",
+        "css:a.applied",
     ),
     "link": (
         "css:link[rel='canonical']",
@@ -412,8 +426,16 @@ DETAIL: dict[str, tuple[str, ...]] = {
 #      sent_message 回读「我这条真的发出去了」；
 #   2) 否则 apply_button 命中 → 弹窗里选 online_resume → submit_button 提交；
 #   3) 任何一步之前/之后都要先查 captcha_flag，命中就停下等人工。
-# 全部 **待实测确认**：智联投递弹窗与 IM 面板的真实类名尚未在登录态核对过。
+# 在线简历弹窗和「继续沟通」的主要选择器来自联机记录。
 DELIVERY: dict[str, tuple[str, ...]] = {
+    "apply_button": (
+        "css:.btn-apply",
+        "css:.a-button.a--bordered.a--filled",
+        "xpath://a[contains(text(),'立即投递')]",
+        "xpath://a[contains(text(),'立即申请')]",
+        "xpath://button[contains(text(),'立即投递')]",
+        "xpath://button[contains(text(),'立即申请')]",
+    ),
     # 沟通入口按钮（与 DETAIL.chat_input 分开：先点开，才谈得上填）
     "chat_button": (
         "css:.btn-chat",
@@ -426,8 +448,14 @@ DELIVERY: dict[str, tuple[str, ...]] = {
         "xpath://button[contains(text(),'聊一聊')]",
         "xpath://*[contains(text(),'和TA聊聊')]",
     ),
+    "chat_input": DETAIL["chat_input"][:-1],  # 排除详情解析用的全页 textarea 兜底。
+    "chat_send": (
+        "css:.im-sender__send-btn",
+        "css:.chat-send",
+    ),
     # 一键投递弹窗里的「在线简历」选项（选项卡或单选框，两种写法都留）
     "online_resume": (
+        "css:.a-attachment-select__item--online",
         "css:.resume-tab",
         "css:.online-resume",
         "css:[class*='onlineResume']",
@@ -442,24 +470,21 @@ DELIVERY: dict[str, tuple[str, ...]] = {
     ),
     # 弹窗内的提交按钮（与列表页 apply_button 区分：那个是「打开弹窗」，这个是「确认」）
     "submit_button": (
+        "css:a.a-attachment-select__action-btn__delivery",
+        "xpath://a[contains(text(),'投递简历')]",
         "css:.zp-dialog__footer .btn-primary",
         "css:.dialog-footer button[class*='primary']",
         "css:.modal-footer button[class*='confirm']",
-        "css:button[class*='submit']",
         "xpath://button[contains(text(),'确认投递')]",
-        "xpath://button[contains(text(),'确定投递')]",
-        "xpath://button[contains(text(),'立即投递')]",
-        "xpath://button[contains(text(),'确定')]",
     ),
     # 自己已发出的消息气泡（回读校验「已发送」，比等接口稳）
     "sent_message": (
+        "css:.im-message__bubble--me",
         "css:.chat-message--self",
         "css:.message-item--mine",
         "css:.chat-list__item--right",
         "css:.im-message--right",
         "css:[class*='message'][class*='self']",
-        "css:[class*='self']",
-        "css:[class*='mine']",
     ),
     # 验证码 / 滑块出现标志：任何一步动作前都应先查，命中即停
     "captcha_flag": (
@@ -471,7 +496,7 @@ DELIVERY: dict[str, tuple[str, ...]] = {
         "xpath://*[contains(text(),'请完成验证')]",
         "xpath://*[contains(text(),'拖动滑块')]",
         "xpath://*[contains(text(),'Security Verification')]",
-        "xpath://*[contains(text(),'验证码')]",
+        "验证码",
     ),
     # 文件上传入口（IM 发图片附件 / 投递弹窗传简历附件）
     "file_input": (
@@ -543,9 +568,14 @@ DESCRIBE: dict[str, str] = {
     "DETAIL.link": "详情页自身 URL（canonical / og:url）",
     "DETAIL.job_id": "详情页上可能挂着 job_id 的 data-* 属性",
     # DELIVERY
+    "DELIVERY.apply_button": "详情页的「立即投递 / 立即申请」入口，用于打开在线简历弹窗",
     "DELIVERY.chat_button": "沟通入口按钮：「立即沟通/继续沟通/聊一聊」，点了才会展开 IM 面板",
+    "DELIVERY.chat_input": "可输入招呼语的会话编辑框",
+    "DELIVERY.chat_send": "会话内发送招呼语的按钮",
     "DELIVERY.online_resume": "一键投递弹窗里的「在线简历」选项卡或单选项，选中即用站内简历投递",
-    "DELIVERY.submit_button": "弹窗内的「确认投递/确定」按钮（区别于列表页打开弹窗的 apply_button）",
+    "DELIVERY.submit_button": "弹窗内的「投递简历/确认投递/确定」按钮（区别于详情页打开弹窗的 apply_button）",
+    "DETAIL.chat_continue": "投递成功弹窗的「继续沟通」，点进 IM 发定制招呼语",
+    "DETAIL.success_toast": "投递成功提示（已向对方发送简历和打招呼语/投递成功），比已投递标记更及时",
     "DELIVERY.sent_message": "IM 里自己刚发出的那条消息气泡，用于回读确认「已发送」",
     "DELIVERY.captcha_flag": "验证码/滑块出现标志，任何投递动作前后都要先查，命中即停下等人工",
     "DELIVERY.file_input": "文件上传入口（input[type=file]）：IM 发图片附件、投递弹窗传简历附件",

@@ -17,11 +17,24 @@ def test_txt_profile_without_null(tmp_path, monkeypatch):
     assert data['skills'] == ['Python']
     assert data['projects'][0]['highlights'] == ['开发']
     assert data['experience_years'] == 0.0
+    assert data['experience_years_known'] is False
     assert 'null' not in json.dumps(data)
     assert (run / 'state/resume_text.txt').read_text(encoding='utf-8').startswith('张三')
     assert '缺失必填项：phone' in json.loads((run / 'state/profile_validation.json').read_text(encoding='utf-8'))['issues']
     monkeypatch.setattr(module, 'chat_json', lambda *a, **k: (_ for _ in ()).throw(AssertionError('已有文件不应调用')))
     assert module.main([str(source), '--output-dir', str(run)]) == 0
+
+
+def test_explicit_zero_years_remains_known(tmp_path, monkeypatch):
+    source = tmp_path / 'resume.txt'
+    source.write_text('张三，本科，尚无工作经验。', encoding='utf-8')
+    monkeypatch.setattr(module, 'chat_json',
+                        lambda *args, **kwargs: {'experience_years': 0, 'experience_years_known': True})
+    run = tmp_path / 'run'
+
+    assert module.main([str(source), '--output-dir', str(run)]) == 0
+    profile = json.loads((run / 'state/profile.json').read_text(encoding='utf-8'))
+    assert profile['experience_years'] == 0.0 and profile['experience_years_known'] is True
 
 
 def test_invalid_json_leaves_no_profile(tmp_path, monkeypatch):

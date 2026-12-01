@@ -1,7 +1,7 @@
 """离线词项溯源：只读落盘文件（材料 / 交付格子），不读 message / 对话状态。
 
 核查对象是“实际会发送的文件”，而不是生成过程或模型输出：
-- 默认：materials/ 下该岗位的 greeting/resume，且交付目录存在时要求 md/png 落盘；
+- 默认：materials/ 下该岗位的 greeting/resume，且交付目录存在时要求 md/png 落盘；`--pre-render` 只核查文本材料；
 - `--material PATH`：只核查显式文件（.md/.txt/.json），文件缺失直接失败；
 - `--deliver-cell N`：只核查该岗位交付目录里的 `岗位信息+招呼语.md` 与 `*.png`；
 - `--no-text`：跳过文本词项扫描，只核对文件存在与图片可读；
@@ -69,19 +69,25 @@ def main(argv=None):
     parser.add_argument('--material', action='append', default=[],
                         help='显式核查文件（可多次）；相对路径按 run_dir 解析')
     parser.add_argument('--deliver-cell', type=int, help='只核查该序号岗位交付目录里的 md 与 png')
+    parser.add_argument('--pre-render', action='store_true', help='渲染前只核查文本材料')
+    parser.add_argument('--skip-greeting', action='store_true', help='本轮不要求招呼语材料')
+    parser.add_argument('--skip-resume', action='store_true', help='本轮不要求定制简历与图片')
     parser.add_argument('--no-text', action='store_true', help='跳过文本词项扫描，只核对文件')
     parser.add_argument('--json', action='store_true', help='单行 JSON 输出')
     args = parser.parse_args(argv)
     report = {'ok': False, 'suspects': [], 'missing_materials': [], 'missing_deliverables': [],
               'checked': 0, 'deliverable_checked': False, 'mode': 'materials'}
     try:
-        original = normalize(Path(resume_text_path(args.run_dir)).read_text(encoding='utf-8'))
-        if not original and not args.no_text:
-            raise ValueError('原简历文本为空，无法核查')
+        evidence = set()
+        if not args.no_text:
+            original = Path(resume_text_path(args.run_dir)).read_text(encoding='utf-8')
+            if not original.strip():
+                raise ValueError('原简历文本为空，无法核查')
+            evidence = {normalize(term) for term in terms(original)}
         allowed = {normalize(x) for group in args.allow for x in re.split('[,，]', group) if x.strip()}
         # 显式文件模式只核文件，不要求候选池/岗位目录存在。
         jobs = [] if args.material else load_jobs(args.run_dir)
-        deliverable_checked = Path(deliver_dir(args.run_dir)).is_dir()
+        deliverable_checked = not args.pre_render and Path(deliver_dir(args.run_dir)).is_dir()
         targets = []  # [(index, label, Path)]
         if args.material:
             report['mode'] = 'material'
@@ -106,8 +112,10 @@ def main(argv=None):
         else:
             for index in parse_only(args.only, len(jobs)):
                 job = jobs[index - 1]
-                for label, path in (('greeting', resolve_material(args.run_dir, job, 'greeting', index=index)),
-                                    ('resume', resolve_material(args.run_dir, job, 'resume', index=index))):
+                for label, skip in (('greeting', args.skip_greeting), ('resume', args.skip_resume)):
+                    if skip:
+                        continue
+                    path = resolve_material(args.run_dir, job, label, index=index)
                     if path is None or not Path(path).is_file() or Path(path).stat().st_size == 0:
                         report['missing_materials'].append({'index': index, 'company': job.get('company', ''), 'missing': label})
                     else:
@@ -117,18 +125,25 @@ def main(argv=None):
                     md = folder / '岗位信息+招呼语.md'
                     if not md.is_file() or md.stat().st_size == 0:
                         report['missing_deliverables'].append({'index': index, 'company': job.get('company', ''), 'missing': 'application'})
-                    else:
+                    elif not args.skip_greeting:
                         targets.append((index, 'application', md))
-                    pngs = sorted(folder.glob('*.png')) if folder.is_dir() else []
-                    if not pngs:
-                        report['missing_deliverables'].append({'index': index, 'company': job.get('company', ''), 'missing': 'image'})
-                    targets.extend((index, 'image', png) for png in pngs)
+                    if not args.skip_resume:
+                        pngs = sorted(folder.glob('*.png')) if folder.is_dir() else []
+                        if not pngs:
+                            report['missing_deliverables'].append({'index': index, 'company': job.get('company', ''), 'missing': 'image'})
+                        targets.extend((index, 'image', png) for png in pngs)
         report['deliverable_checked'] = deliverable_checked
         for index, label, path in targets:
             path = Path(path)
             if label == 'image':
-                if not path.is_file() or path.stat().st_size == 0:
-                    report['missing_deliverables'].append({'index': index, 'missing': 'image', 'file': path.name})
+                try:
+                    from PIL import Image
+                    with Image.open(path, formats=['PNG']) as image:
+                        image.verify()
+                except (OSError, SyntaxError, ValueError):
+                    report['missing_deliverables'].append({'index': index, 'missing': 'readable image', 'file': path.name})
+                else:
+                    report['checked'] += 1
                 continue
             if not path.is_file() or path.stat().st_size == 0:
                 bucket = 'missing_materials' if label in ('greeting', 'resume') else 'missing_deliverables'
@@ -138,16 +153,23 @@ def main(argv=None):
                 report['checked'] += 1
                 continue
             text = _text_of(path)
+            if label == 'application' and index:
+                greeting = re.search(r'^##\s*招呼语[^\n]*\n(.*?)(?=^##\s|\Z)', text, flags=re.M | re.S)
+                if not greeting or not greeting[1].strip() or greeting[1].strip() == '（未生成）':
+                    report['missing_deliverables'].append({'index': index, 'missing': 'greeting', 'file': path.name})
+                    continue
+                text = greeting[1]
             report['checked'] += 1
             for term in terms(text):
                 word = normalize(term)
-                if word not in original and word not in allowed:
+                if word not in evidence and word not in allowed:
                     report['suspects'].append({'index': index, 'term': term, 'where': path.name})
         # 交付格子模式：png 已单独核对；文本疑点/缺件共同决定 ok。
         report['ok'] = (not report['suspects'] and not report['missing_materials']
-                        and not report['missing_deliverables'] and report['checked'] > 0)
+                        and not report['missing_deliverables']
+                        and (report['checked'] > 0 or (args.pre_render and args.skip_greeting and args.skip_resume)))
         write_json(Path(intermediate_dir(args.run_dir)) / 'verify_report.json', report)
-        print(json.dumps(report, ensure_ascii=args.json, indent=None if args.json else 2))
+        print(json.dumps(report, ensure_ascii=False, indent=None if args.json else 2))
         return 0 if report['ok'] else 1
     except Exception as exc:
         report['error'] = str(exc)

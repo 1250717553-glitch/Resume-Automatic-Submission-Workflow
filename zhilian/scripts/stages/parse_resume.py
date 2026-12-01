@@ -124,10 +124,15 @@ def validate_profile(profile):
 def main(argv=None):
     parser = argparse.ArgumentParser(description='解析简历为 profile.json（禁止编造）')
     parser.add_argument('resume_file')
-    parser.add_argument('--output-dir', required=True)
+    parser.add_argument('--output-dir', '--run-dir', dest='output_dir',
+                        help='运行目录；省略时自动新建 runs/<ts> 并写 LATEST')
     parser.add_argument('--force', action='store_true')
     args = parser.parse_args(argv)
     try:
+        if not args.output_dir:
+            import paths  # type: ignore
+            args.output_dir = str(paths.create_run_dir())
+            print(f'运行目录: {args.output_dir}')
         if Path(profile_path(args.output_dir)).exists() and not args.force:
             print('profile.json 已存在；使用 --force 才覆盖')
             return 0
@@ -137,7 +142,12 @@ def main(argv=None):
         # 先完成结构化与校验，再原子写入；解析失败时保留上一版原文与 profile，
         # 不留下“新原文 + 旧档案”的半套状态。
         # chat_json 内置 JSON 解析失败重问一次。
-        profile = normalize_profile(chat_json(prompt_template('resume_parse.st', resume_text=text), stage='parse', run_dir=args.output_dir, max_retries=1))
+        parsed = chat_json(prompt_template('resume_parse.st', resume_text=text),
+                           stage='parse', run_dir=args.output_dir, max_retries=1)
+        profile = normalize_profile(parsed)
+        profile['experience_years_known'] = profile['experience_years'] > 0 or (
+            parsed.get('experience_years_known') is True and parsed.get('experience_years') == 0
+        )
         report = validate_profile(profile)
         path = Path(resume_text_path(args.output_dir))
         path.parent.mkdir(parents=True, exist_ok=True)

@@ -1,14 +1,15 @@
 """项目路径的唯一权威定义。"""
 from datetime import datetime
+import os
 from pathlib import Path
 
 PROJECT_ROOT = str(Path(__file__).resolve().parents[1])
-RUNS_DIR = str(Path(PROJECT_ROOT) / 'runs')
+RUNS_DIR = str(Path(os.environ.get('ZHAOPIN_RUNS_DIR') or Path(PROJECT_ROOT) / 'runs').expanduser().resolve())
 STATE_DIR = str(Path(PROJECT_ROOT) / '.state')
 CONFIG_DIR = str(Path(PROJECT_ROOT) / 'config')
 
 
-def create_run_dir(base_dir: str | None = None) -> str:
+def create_run_dir(base_dir: str | None = None, *, publish=True) -> str:
     base = Path(base_dir or RUNS_DIR).expanduser().resolve()
     base.mkdir(parents=True, exist_ok=True)
     stem = datetime.now().strftime('%Y-%m-%d_%H-%M-%S')
@@ -23,8 +24,9 @@ def create_run_dir(base_dir: str | None = None) -> str:
             root = base / f'{stem}-{suffix}'
     for name in ('state', 'materials', 'deliver', 'intermediate'):
         (root / name).mkdir()
-    from utils.log import write_text
-    write_text(base / 'LATEST.txt', str(root))
+    if publish:
+        from utils.log import write_text
+        write_text(base / 'LATEST.txt', str(root))
     return str(root)
 
 
