@@ -54,7 +54,7 @@ class LLMConfig:
     provider: str = 'openai'
     base_url: str = 'https://api.openai.com/v1'
     model: str = 'gpt-4o-mini'
-    api_key: str = ''
+    api_key: str = field(default='', repr=False)
     timeout: float = 120
     max_retries: int = 1
     max_tokens: int = 4096

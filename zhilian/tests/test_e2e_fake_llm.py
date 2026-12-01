@@ -88,7 +88,8 @@ def test_e2e_fake_llm(tmp_path):
                ZHAOPIN_LLM_API_KEY='test-key', ZHAOPIN_LLM_MODEL='fake-model',
                ZHAOPIN_LLM_TIMEOUT='2', ZHAOPIN_LLM_MAX_RETRIES='0',
                DSH_STATE_DIR=str(tmp_path / '全局状态'), NO_PROXY='127.0.0.1,localhost')
-    run = tmp_path / '中文 运行'
+    runs = tmp_path / '中文 运行'
+    env['ZHAOPIN_RUNS_DIR'] = str(runs)
     deadline = time.monotonic() + 14
 
     def execute(script, *args):
@@ -102,12 +103,15 @@ def test_e2e_fake_llm(tmp_path):
         return json.loads((run / relative).read_text(encoding='utf-8'))
 
     try:
-        execute('stages/parse_resume.py', ROOT / 'tests/fixtures/sample_resume.md', '--output-dir', run)
+        first = execute('pipeline.py', ROOT / 'tests/fixtures/sample_resume.md', '--to', 'infer',
+                        '--model', 'fake-model', '--api-key', 'test-key')
+        assert 'test-key' not in first.stdout + first.stderr
+        run = Path((runs / 'LATEST.txt').read_text(encoding='utf-8').strip())
+        assert run.parent == runs
         profile = read_json('state/profile.json')
         assert profile['name'] == '张三' and profile['experience_years'] == 3.0
         assert set(profile['skills']) >= {'Python', 'FastAPI', 'Redis'}
         assert (run / 'state/resume_text.txt').read_text(encoding='utf-8').strip()
-        execute('stages/infer_params.py', run)
         params = read_json('state/crawl_params.json')
         assert params['keywords'] == ['Python 后端'] and params['cities'][0]['code'] == '653'
         assert params['source'] == 'infer'
@@ -116,7 +120,7 @@ def test_e2e_fake_llm(tmp_path):
                'degree': '本科', 'experience': '3年', 'skills': 'Python|FastAPI|Redis',
                'detail_jd': 'Python、FastAPI、Redis，负责订单服务与接口优化。'}
         (run / 'state/qualified_jobs.json').write_text(json.dumps([job], ensure_ascii=False), encoding='utf-8')
-        execute('stages/gen_materials.py', run, '--greeting-mode', 'ai', '--resume-mode', 'ai')
+        execute('pipeline.py', '--run-dir', run, '--from', 'materials', '--to', 'render')
         greetings = list((run / 'materials').glob('greeting_1_*.txt'))
         resumes = list((run / 'materials').glob('resume_1_*.json'))
         assert len(greetings) == len(resumes) == 1
@@ -126,8 +130,8 @@ def test_e2e_fake_llm(tmp_path):
         assert len(records) == 4 and all(record['ok'] for record in records)
         assert {record['stage'] for record in records} == {'parse', 'infer', 'greeting', 'resume'}
         assert all(record['prompt_tokens'] == record['completion_tokens'] == 10 for record in records)
-        execute('verify/verify_no_fabrication.py', run)
         assert read_json('intermediate/verify_report.json')['ok']
+        assert list((run / 'deliver').rglob('*.png'))
         assert sorted(requests_seen) == ['greeting', 'infer', 'parse', 'resume']
         assert not server_errors
     finally:

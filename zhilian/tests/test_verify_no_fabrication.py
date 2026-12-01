@@ -74,3 +74,16 @@ def test_deliverable_missing_is_flagged_when_deliver_dir_exists(tmp_path):
     report = __import__('json').loads((run / 'intermediate' / 'verify_report.json').read_text(encoding='utf-8'))
     assert report['deliverable_checked'] is True
     assert {item['missing'] for item in report['missing_deliverables']} == {'application', 'image'}
+
+
+def test_before_render_does_not_require_png_and_metrics_use_tokens(tmp_path):
+    run = _run_dir(tmp_path, greeting='项目成果25%')
+    (run / 'deliver').mkdir()
+    evidence = run / 'state/resume_text.txt'
+    evidence.write_text(evidence.read_text(encoding='utf-8') + '，项目成果25%', encoding='utf-8')
+    assert vf.main([str(run), '--pre-render']) == 0
+    (run / 'materials/greeting_1_示例公司.txt').write_text('项目成果5%', encoding='utf-8')
+    assert vf.main([str(run), '--pre-render']) == 1
+    report = json.loads((run / 'intermediate/verify_report.json').read_text(encoding='utf-8'))
+    assert {item['term'] for item in report['suspects']} == {'5%'}
+    assert report['missing_deliverables'] == []

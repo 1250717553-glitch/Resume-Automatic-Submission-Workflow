@@ -6,6 +6,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from paths import crawl_summary_path, job_data_dir
+from utils.log import write_json
 from zhilian.crawler import CrawlBlocked, crawl
 
 
@@ -42,12 +43,13 @@ def main(argv=None):
         params['run_dir'] = str(Path(args.run_dir).resolve())
         from datetime import datetime
         output = Path(job_data_dir()) / (datetime.now().strftime('%Y-%m-%d_%H-%M-%S_%f') + '.csv')
+        target = crawl_summary_path(args.run_dir)
+        if not args.dry_run:
+            write_json(target, {'status': 'incomplete', 'files': []})
         summary = crawl(params, str(output), headless=args.headless, count_limit=args.count,
                         dump_html=args.dump_html, dry_run=args.dry_run)
         if not args.dry_run:
-            target = Path(crawl_summary_path(args.run_dir))
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding='utf-8')
+            write_json(target, {**summary, 'status': 'completed'})
         # summary 由 crawler.crawl 统一打印（含 dry-run），这里不再重复输出。
         return 0
     except CrawlBlocked as exc:

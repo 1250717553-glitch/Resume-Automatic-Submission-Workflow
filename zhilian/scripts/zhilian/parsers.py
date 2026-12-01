@@ -693,6 +693,28 @@ def normalize_link(url: str) -> str:
     return urlunsplit((scheme, netloc, path, query, ""))
 
 
+def safe_job_link(url: str) -> str:
+    """Validate a Zhilian job-detail destination, independently of CSV normalization."""
+    try:
+        raw = urlsplit(url)
+        if raw.username is not None or raw.password is not None or raw.port not in (None, 443):
+            return ""
+        normalized = urlsplit(normalize_link(url))
+    except ValueError:
+        return ""
+    if normalized.scheme not in ("http", "https"):
+        return ""
+    if normalized.netloc == "jobs.zhaopin.com":
+        pattern = r"/[A-Za-z0-9_-]+\.html?"
+    elif normalized.netloc == "www.zhaopin.com":
+        pattern = r"/jobdetail/[A-Za-z0-9_-]+\.html?"
+    else:
+        return ""
+    if not re.fullmatch(pattern, normalized.path, flags=re.I):
+        return ""
+    return urlunsplit(("https", normalized.netloc, normalized.path, "", ""))
+
+
 #: 智联 job_id：``CC`` + 可选字母 + 数字 + ``J`` + 数字
 #: （实测形态：``CC281784280J40109517108``、``CCL1282463400J40058899815``）
 _JOB_ID_RE = re.compile(r"(CC[A-Z]?\d{6,}[A-Z]\d{6,})")

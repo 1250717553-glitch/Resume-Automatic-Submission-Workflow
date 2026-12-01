@@ -11,7 +11,7 @@ from contextlib import contextmanager
 import uuid
 
 import paths
-from zhilian.parsers import normalize_link
+from zhilian.parsers import normalize_link, safe_job_link
 
 # 保留源守卫的词表及阈值，并补全平台无关的禁用表达。
 BANNED_KESHI = ['您好', '你好', '虽然我没有经验', '我对贵司', '还招人吗',
@@ -38,7 +38,7 @@ NUMBER_RE = re.compile(r'\d+(?:\.\d+)?')
 QUESTION_RE = re.compile(r'(请问|想请教|想问问|不知.{0,6}(怎么|如何|是否)|你们.{0,10}(怎么|如何)|是否|吗[？?]|[？?])')
 SCHOOL_RE = re.compile(r'[\u4e00-\u9fff]{2,15}(?:大学|学院)|[\u4e00-\u9fff]{2,12}专业')
 IDENTITY_RE = re.compile(r'^(?:我是|我是一名|本人是|本人)[^，,。；;\n]{0,60}(?:大学|学院|专业|应届生|在校生|研究生)[^，,。；;\n]*[，,。；;\n]?')
-BLOCKING_STATUSES = {'applied', 'sent', 'unverified', 'pending'}
+BLOCKING_STATUSES = {'applied', 'sent', 'unverified', 'pending', 'blocked'}
 
 
 class LedgerCorrupt(RuntimeError):
@@ -116,6 +116,8 @@ def load_ledger(strict=False):
         if strict:
             raise LedgerCorrupt(f'台账结构非法（entries 必须是数组）：{target}')
         return {'version': 1, 'entries': []}
+    if strict and any(not isinstance(entry, dict) for entry in data['entries']):
+        raise LedgerCorrupt(f'台账明细必须是对象：{target}')
     data['entries'] = [e for e in data['entries'] if isinstance(e, dict)]
     return data
 
@@ -163,31 +165,42 @@ def _dedupe_key(company, position=''):
     return _core(company) + '|' + _core(position)
 
 
-def should_skip(link, company='', position='') -> tuple[bool, str]:
-    normalized = _norm(link)
-    with ledger_lock():
-        data = load_ledger(strict=True)
-    for entry in data['entries']:
+def _job_link_key(link):
+    safe = safe_job_link(str(link or ''))
+    if safe:
+        return safe.rsplit('/', 1)[-1].rsplit('.', 1)[0].casefold()
+    return _norm(link)
+
+
+def _skip_reason(entries, link, company, position) -> str:
+    normalized = _job_link_key(link)
+    for entry in entries:
         if entry.get('status') not in BLOCKING_STATUSES:
             continue
         if entry.get('status') == 'pending':
             label = '上次操作中断（pending），需人工核对'
-        elif entry.get('status') == 'unverified':
+        elif entry.get('status') in ('blocked', 'unverified'):
             label = '曾操作但未确认，需人工核对'
         else:
             label = '已投递'
-        if normalized and _norm(entry.get('link')) == normalized:
-            return True, f'{label}（link {entry.get("sent_at", "?")}）'
+        if normalized and _job_link_key(entry.get('link')) == normalized:
+            return f'{label}（link {entry.get("sent_at", "?")}）'
         if not company:
             continue
         entry_position = str(entry.get('position') or '').strip()
         # 新台账按「公司+岗位」稳定键；旧条目没有岗位时退化为公司名近似匹配。
         if position and entry_position:
             if _dedupe_key(company, position) == _dedupe_key(entry.get('company'), entry_position):
-                return True, f'{label}（公司+岗位「{entry.get("company", "")}/{entry_position}」）'
+                return f'{label}（公司+岗位「{entry.get("company", "")}/{entry_position}」）'
         elif _name_hit(company, entry.get('company', '')):
-            return True, f'{label}（公司「{entry.get("company", "")}」）'
-    return False, ''
+            return f'{label}（公司「{entry.get("company", "")}」）'
+    return ''
+
+
+def should_skip(link, company='', position='') -> tuple[bool, str]:
+    with ledger_lock():
+        reason = _skip_reason(load_ledger(strict=True)['entries'], link, company, position)
+    return bool(reason), reason
 
 
 def _mutate_ledger(mutate):
@@ -198,16 +211,19 @@ def _mutate_ledger(mutate):
         return data
 
 
-def record_pending(link, company, position, greeting) -> str:
-    """动作前落 pending：崩溃后下一次运行会把它当阻塞项，不会静默重投。"""
-    entry_id = uuid.uuid4().hex
-    def mutate(data):
+def record_pending(link, company, position, greeting) -> str | None:
+    """持锁检查并登记。并发或已有投递时返回 None。"""
+    with ledger_lock():
+        data = load_ledger(strict=True)
+        if _skip_reason(data['entries'], link, company, position):
+            return None
+        entry_id = uuid.uuid4().hex
         data['entries'].append({
             'id': entry_id, 'link': _norm(link), 'company': company, 'position': position,
             'greeting_len': len(greeting or ''), 'greeting_head': (greeting or '')[:15],
             'status': 'pending', 'sent_at': time.strftime('%Y-%m-%d %H:%M:%S'), 'note': '动作前预写',
         })
-    _mutate_ledger(mutate)
+        save_ledger(data)
     return entry_id
 
 
@@ -215,7 +231,7 @@ def record_result(entry_id, link, company, position, greeting, status, note=''):
     """把 pending 条目落为最终状态；找不到 pending（例如旧调用）则追加一条。"""
     def mutate(data):
         for entry in data['entries']:
-            if entry.get('id') == entry_id:
+            if entry_id is not None and entry.get('id') == entry_id:
                 entry.update({'status': status, 'sent_at': time.strftime('%Y-%m-%d %H:%M:%S'), 'note': note})
                 return
         data['entries'].append({

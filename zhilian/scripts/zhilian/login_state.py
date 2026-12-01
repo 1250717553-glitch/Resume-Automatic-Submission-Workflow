@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from zhilian import selectors
+from zhilian.utils import cookie_names, looks_like_captcha
 
 
 def _locator(candidate: str) -> str:
@@ -18,7 +19,9 @@ def _locator(candidate: str) -> str:
 def _has(page, group) -> bool:
     for candidate in group:
         try:
-            if page.ele(_locator(candidate), timeout=0.2):
+            element = page.ele(_locator(candidate), timeout=0.2)
+            states = getattr(element, 'states', None)
+            if element and (states is None or states.is_displayed):
                 return True
         except Exception:
             continue
@@ -27,18 +30,22 @@ def _has(page, group) -> bool:
 
 def detect_login_state(page, cookies=None) -> str:
     """返回 captcha / need_login / logged_in / unknown。"""
-    if _has(page, selectors.DELIVERY.get('captcha_flag', ())) or _has(page, selectors.LOGIN.get('el_captcha', ())):
-        return 'captcha'
-    url = str(getattr(page, 'url', '') or '')
-    if _has(page, selectors.LOGIN.get('el_logged_in', ())):
-        return 'logged_in'
-    if _has(page, selectors.LOGIN.get('el_login_button', ())) or '/login' in url:
-        return 'need_login'
+    url = str(getattr(page, 'url', '') or '').lower()
     jar = cookies if cookies is not None else getattr(page, 'cookies', None)
     try:
-        names = {str(c.get('name', '')) for c in (jar(all_domains=False) if callable(jar) else jar) or []}
-    except Exception:
+        names = cookie_names(jar(all_domains=False) if callable(jar) else jar)
+    except (AttributeError, TypeError, OSError):
         names = set()
-    if any('ATK' == name or 'x-zp-client-id' == name or 'zp_at' in name.lower() for name in names):
+    if (any(part in url for part in selectors.LOGIN['url_captcha'])
+            or looks_like_captcha(200, getattr(page, 'html', ''), names)
+            or _has(page, selectors.DELIVERY.get('captcha_flag', ()))
+            or _has(page, selectors.LOGIN['el_captcha'])):
+        return 'captcha'
+    if _has(page, selectors.LOGIN['el_logged_in']):
+        return 'logged_in'
+    if any(part in url for part in selectors.LOGIN['url_login']) or _has(page, selectors.LOGIN['el_login_button']):
+        return 'need_login'
+    auth_names = (set(selectors.LOGIN['cookie_logged_in']) | {'ATK', 'zp_at'}) - {'x-zp-client-id', 'login'}
+    if names.intersection(auth_names):
         return 'logged_in'
     return 'unknown'

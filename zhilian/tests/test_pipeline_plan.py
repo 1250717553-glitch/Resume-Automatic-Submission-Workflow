@@ -40,9 +40,11 @@ def test_from_to_is_closed_interval():
     assert pipeline.resolve_range("infer", "match") == ["infer", "crawl", "match"]
 
 
-def test_match_implies_merge_end():
-    assert pipeline.resolve_range("match", None) == ["match", "deep", "merge"]
-    assert pipeline.resolve_range("match", "match") == ["match", "deep", "merge"]
+def test_match_respects_mode_and_explicit_stop():
+    assert pipeline.resolve_range("match", None) == ["match"]
+    assert pipeline.resolve_range("match", "materials") == ["match", "materials"]
+    assert pipeline.resolve_range("match", None, "deep") == ["match", "deep", "merge"]
+    assert pipeline.resolve_range("match", "match", "deep") == ["match"]
 
 
 def test_to_before_from_is_error():
@@ -57,7 +59,7 @@ def test_unknown_stage_is_error():
 
 def test_llm_stages_selection():
     plan = ["parse", "infer", "crawl", "match", "deep", "merge"]
-    assert pipeline.stages_needing_llm(plan) == ["parse", "infer", "match", "deep"]
+    assert pipeline.stages_needing_llm(plan) == ["parse", "infer", "deep"]
 
 
 # ---------------------------------------------------------------- build_stage_cmd
@@ -86,10 +88,9 @@ def test_crawl_headless_flag_matches_namespace(tmp_path):
     assert pipeline.build_stage_cmd("crawl", real, str(tmp_path))[-1] == "--headless"
 
 
-def test_parse_without_run_dir_omits_output_dir(tmp_path):
-    """不传 --output-dir 时 parse_resume 自己建 runs/<ts>。"""
-    cmd = pipeline.build_stage_cmd("parse", make_args(resume=str(tmp_path / "cv.md")), None)
-    assert "--output-dir" not in cmd
+def test_parse_needs_compiler_to_allocate_a_run(tmp_path):
+    with pytest.raises(pipeline.StagePlanError, match='运行目录'):
+        pipeline.build_stage_cmd("parse", make_args(resume=str(tmp_path / "cv.md")), None)
 
 
 def test_deep_adds_workers(tmp_path):
@@ -105,7 +106,7 @@ def test_verify_allow_split(tmp_path):
 
 def test_post_stage_hooks(tmp_path):
     assert "write_application_md.py" in pipeline.post_stage_cmd("materials", make_args(), str(tmp_path))[1]
-    assert "verify_image.py" in pipeline.post_stage_cmd("render", make_args(), str(tmp_path))[1]
+    assert pipeline.post_stage_cmd("render", make_args(), str(tmp_path)) is None
     assert pipeline.post_stage_cmd("crawl", make_args(), str(tmp_path)) is None
 
 
@@ -157,16 +158,21 @@ def test_ensure_qualified_pool_does_not_overwrite(tmp_path):
 def test_stage_model_only_overrides_its_stage():
     parser = pipeline.build_parser()
     args = parser.parse_args(['r.md', '--to', 'materials', '--model', 'global-model',
-                              '--stage-model', 'match=mm', '--stage-model', 'materials=mt'])
+                              '--stage-model', 'deep=mm', '--stage-model', 'materials=mt'])
     args.stage_models = pipeline.parse_stage_models(args.stage_model)
-    match_cmd = pipeline.build_stage_cmd('match', args, 'runs/x')
-    materials_cmd = pipeline.build_stage_cmd('materials', args, 'runs/x')
-    infer_cmd = pipeline.build_stage_cmd('infer', args, 'runs/x')
-    assert match_cmd[match_cmd.index('--model') + 1] == 'mm'
-    assert materials_cmd[materials_cmd.index('--model') + 1] == 'mt'
-    assert infer_cmd[infer_cmd.index('--model') + 1] == 'global-model'
+    assert pipeline.stage_llm_environment(args, 'match') == {}
+    assert pipeline.stage_llm_environment(args, 'deep')['ZHAOPIN_LLM_MODEL'] == 'mm'
+    assert pipeline.stage_llm_environment(args, 'materials')['ZHAOPIN_LLM_MODEL'] == 'mt'
+    assert pipeline.stage_llm_environment(args, 'infer')['ZHAOPIN_LLM_MODEL'] == 'global-model'
 
 
 def test_stage_model_rejects_unknown_stage():
     with pytest.raises(pipeline.StagePlanError):
         pipeline.parse_stage_models(['nope=model'])
+
+
+def test_explicit_zero_limits_are_forwarded(tmp_path):
+    args = make_args(count=0, top_n=0)
+    for stage, flag in [('infer', '--count'), ('crawl', '--count'), ('match', '--top')]:
+        cmd = pipeline.build_stage_cmd(stage, args, str(tmp_path))
+        assert cmd[cmd.index(flag) + 1] == '0'

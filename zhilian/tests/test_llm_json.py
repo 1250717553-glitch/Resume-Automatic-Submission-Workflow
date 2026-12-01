@@ -36,7 +36,7 @@ def test_json_correction(monkeypatch):
     assert client.chat_json('prompt', cfg=LLMConfig()) == {'ok': True}
     assert calls[1][-2] == {'role': 'assistant', 'content': '错误原文'}
     monkeypatch.setattr(client, '_call', lambda *a, **k: '仍不是JSON')
-    with pytest.raises(client.LLMError, match='仍不是JSON'):
+    with pytest.raises(client.LLMError, match='无法解析为合法 JSON') as error:
         client.chat_json('prompt')
 
 
