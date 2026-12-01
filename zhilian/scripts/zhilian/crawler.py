@@ -93,20 +93,9 @@ def _detail(job, session, folder):
 def crawl(params: dict, out_csv: str, *, headless=True, count_limit=None,
           dump_html=None, dry_run=False) -> dict:
     started = now_ts()
-    keywords = list(params.get('keywords') or [])
-    cities = []
-    for city in params.get('cities') or []:
-        if isinstance(city, dict):
-            name, resolved = resolve_city_pair(city.get('name') or city.get('code'))
-            code = str(city.get('code') or resolved)
-        else:
-            name, code = resolve_city_pair(city)
-        if not code:
-            raise ValueError(f'城市编码未核实：{name}，请先确认城市码。')
-        cities.append((name, code))
-    summary = {'written': 0, 'skipped': 0, 'files': [], 'keywords': keywords,
-               'cities': [name for name, _ in cities], 'started_at': started,
-               'finished_at': '', 'parsed': 0, 'skip_reasons': []}
+    summary = {'written': 0, 'skipped': 0, 'files': [], 'keywords': [],
+               'cities': [], 'started_at': started, 'finished_at': '', 'parsed': 0,
+               'skip_reasons': []}
     if dry_run:
         if not dump_html:
             raise ValueError('dry-run 必须提供 --dump-html 本地列表 HTML。')
@@ -116,11 +105,44 @@ def crawl(params: dict, out_csv: str, *, headless=True, count_limit=None,
         jobs = _parse_list(html)
         if not jobs and not _empty_result(extract_embedded_json(html), html):
             raise ValueError('本地 HTML 未解析出岗位，页面结构待核对。')
+        summary['keywords'] = [str(k) for k in (params.get('keywords') or [])]
+        summary['cities'] = [str(c.get('name') if isinstance(c, dict) else c)
+                             for c in (params.get('cities') or [])]
         summary.update(parsed=len(jobs), finished_at=now_ts())
         print(json.dumps(summary, ensure_ascii=False))
         return summary
-    if not keywords or not cities:
-        raise ValueError('keywords 和 cities 不能为空。')
+    raw_keywords = params.get('keywords')
+    if not isinstance(raw_keywords, list) or not raw_keywords:
+        raise ValueError('keywords 必须是非空列表。')
+    keywords = []
+    for keyword in raw_keywords:
+        text = str(keyword or '').strip()
+        if not text:
+            raise ValueError('keywords 不能包含空字符串。')
+        keywords.append(text)
+    raw_cities = params.get('cities')
+    if not isinstance(raw_cities, list) or not raw_cities:
+        raise ValueError('cities 必须是非空列表。')
+    cities = []
+    for city in raw_cities:
+        if isinstance(city, dict):
+            name, resolved = resolve_city_pair(city.get('name') or city.get('code'))
+            code = str(city.get('code') or resolved)
+        else:
+            name, code = resolve_city_pair(city)
+        if not code:
+            raise ValueError(f'城市编码未核实：{name}，请先确认城市码。')
+        cities.append((name, code))
+    max_pages = params.get('max_pages')
+    if max_pages is not None:
+        try:
+            max_pages = int(max_pages)
+        except (TypeError, ValueError):
+            raise ValueError('max_pages 必须是 >=1 的整数。') from None
+        if max_pages < 1:
+            raise ValueError('max_pages 必须 >=1。')
+    summary['keywords'] = keywords
+    summary['cities'] = [name for name, _ in cities]
     limit = int(params.get('count_per_keyword', 0) if count_limit is None else count_limit)
     if limit < 0:
         raise ValueError('数量限制不能为负数。')
@@ -128,6 +150,8 @@ def crawl(params: dict, out_csv: str, *, headless=True, count_limit=None,
     folder = Path(params.get('run_dir') or output.parent) / 'intermediate'
     state = CrawlState(Path(params.get('state_path') or Path(STATE_DIR) / 'crawl_state.json'))
     # CSV 是已写盘的权威记录；状态文件只辅助恢复，不据未落盘状态丢弃岗位。
+    # CSV 是已写盘的权威记录；历史 CSV 参与去重，避免重复采集、
+    # 但已去重的岗位不会再占用本轮 --count 名额（collected 只在真正写入后递增）。
     state.seen_keys.clear()
     history = set(Path(job_data_dir()).glob('*.csv')) | set(output.parent.glob('*.csv'))
     for source in sorted(history):
@@ -142,7 +166,7 @@ def crawl(params: dict, out_csv: str, *, headless=True, count_limit=None,
         for keyword in keywords:
             for city_name, code in cities:
                 previous_keys = set()
-                page_no, collected, page_cap = 1, 0, None
+                page_no, collected, page_cap = 1, 0, max_pages
                 while page_cap is None or page_no <= page_cap:
                     url = 'https://sou.zhaopin.com/?' + urlencode({'jl': code, 'kw': keyword, 'p': page_no})
                     for attempt in range(3):
@@ -185,12 +209,12 @@ def crawl(params: dict, out_csv: str, *, headless=True, count_limit=None,
                     digest = hashlib.sha256('\n'.join(sorted(keys)).encode('utf-8')).hexdigest()
                     state.page_hashes[url] = sorted(keys)
                     state.seen_pages.add(digest)
-                    if limit and page_cap is None:
-                        page_cap = math.ceil(limit / len(jobs))
+                    if limit:
+                        wanted = math.ceil(limit / len(jobs))
+                        page_cap = wanted if page_cap is None else min(page_cap, wanted)
                     for job in jobs:
                         if limit and collected >= limit:
                             break
-                        collected += 1
                         key = dedupe_key(job)
                         if not key or state.is_seen(key):
                             summary['skipped'] += 1
@@ -216,6 +240,7 @@ def crawl(params: dict, out_csv: str, *, headless=True, count_limit=None,
                         writer.writerow({field: '' if merged.get(field) is None else merged.get(field, '')
                                          for field in JOB_FIELDS})
                         handle.flush()
+                        collected += 1
                         state.mark_seen(key)
                         state.mark_seen(final_key)
                         summary['written'] += 1

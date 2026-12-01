@@ -7,6 +7,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from paths import materials_dir, deliver_dir
 from stages.gen_materials import load_jobs, parse_only, safe_name
+from deliver.material_index import resolve_material, write_job_marker
 
 
 def job_directory(run_dir, index, job):
@@ -53,8 +54,10 @@ def main(argv=None):
             job = jobs[index - 1]
             folder = job_directory(args.run_dir, index, job)
             folder.mkdir(parents=True, exist_ok=True)
-            greeting = find_material(args.run_dir, 'greeting', index, '.txt')
-            resume = find_material(args.run_dir, 'resume', index, '.json')
+            # 材料按岗位身份解析；序号只作为当前候选池里的展示顺序。
+            greeting = resolve_material(args.run_dir, job, 'greeting', index=index)
+            resume = resolve_material(args.run_dir, job, 'resume', index=index)
+            write_job_marker(args.run_dir, index, job)
             bundle = json.loads(resume.read_text(encoding='utf-8')) if resume else {}
             details = ['# 岗位信息', ''] + [f'- {label}：{job.get(key) or ""}' for label, key in [('公司', 'company'), ('岗位', 'title'), ('薪资', 'salary'), ('地点', 'city'), ('链接', 'link')]]
             details += ['', '## JD 摘要', str(job.get('detail_jd') or '')[:2000], '', '## 招呼语', greeting.read_text(encoding='utf-8') if greeting else '（未生成）']

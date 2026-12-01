@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import tempfile
 import time
+from contextlib import contextmanager
+import uuid
 
 import paths
 from zhilian.parsers import normalize_link
@@ -34,23 +36,90 @@ NUMBER_RE = re.compile(r'\d+(?:\.\d+)?')
 QUESTION_RE = re.compile(r'(请问|想请教|想问问|不知.{0,6}(怎么|如何|是否)|你们.{0,10}(怎么|如何)|是否|吗[？?]|[？?])')
 SCHOOL_RE = re.compile(r'[\u4e00-\u9fff]{2,15}(?:大学|学院)|[\u4e00-\u9fff]{2,12}专业')
 IDENTITY_RE = re.compile(r'^(?:我是|我是一名|本人是|本人)[^，,。；;\n]{0,60}(?:大学|学院|专业|应届生|在校生|研究生)[^，,。；;\n]*[，,。；;\n]?')
-BLOCKING_STATUSES = {'applied', 'sent', 'unverified'}
+BLOCKING_STATUSES = {'applied', 'sent', 'unverified', 'pending'}
 
 
-def load_ledger():
-    """坏文件或错误结构按空台账读取，不因历史数据损坏崩溃。"""
+class LedgerCorrupt(RuntimeError):
+    """台账 JSON 损坏或结构非法；调用方必须报错退出，不能覆盖原文件。"""
+
+
+class LedgerLockTimeout(RuntimeError):
+    """同一台账被其它进程占用超时。"""
+
+
+LOCK_TIMEOUT = 10
+
+
+@contextmanager
+def ledger_lock(timeout=LOCK_TIMEOUT):
+    """跨进程互斥：POSIX 用 fcntl.flock，Windows 用 msvcrt.locking。"""
+    target = Path(paths.sent_ledger_path())
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = target.with_name(target.name + '.lock')
+    stream = open(lock_path, 'a+', encoding='utf-8')
+    stream.write('\0')
+    stream.flush()
+    stream.seek(0)
+    deadline = time.time() + timeout
     try:
-        data = json.loads(Path(paths.sent_ledger_path()).read_text(encoding='utf-8'))
-        if isinstance(data, dict) and isinstance(data.get('entries'), list):
-            data['entries'] = [e for e in data['entries'] if isinstance(e, dict)]
-            return data
-    except (OSError, ValueError, UnicodeError):
-        pass
-    return {'version': 1, 'entries': []}
+        if os.name == 'nt':
+            import msvcrt
+            while True:
+                try:
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.time() > deadline:
+                        raise LedgerLockTimeout(f'台账被其它进程占用超过 {timeout}s：{lock_path}')
+                    time.sleep(0.05)
+            try:
+                yield
+            finally:
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            while True:
+                try:
+                    fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    if time.time() > deadline:
+                        raise LedgerLockTimeout(f'台账被其它进程占用超过 {timeout}s：{lock_path}')
+                    time.sleep(0.05)
+            try:
+                yield
+            finally:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+    finally:
+        stream.close()
+
+
+def load_ledger(strict=False):
+    """读取台账。
+
+    strict=False（默认）：坏文件按空台账读取，供只读展示；
+    strict=True：坏文件抛 LedgerCorrupt，写路径与投递判定必须用它。
+    """
+    target = Path(paths.sent_ledger_path())
+    if not target.is_file():
+        return {'version': 1, 'entries': []}
+    try:
+        data = json.loads(target.read_text(encoding='utf-8'))
+    except (OSError, ValueError, UnicodeError) as exc:
+        if strict:
+            raise LedgerCorrupt(f'台账不可解析：{target}（{exc}）；请先人工修复或备份后移走') from exc
+        return {'version': 1, 'entries': []}
+    if not isinstance(data, dict) or not isinstance(data.get('entries'), list):
+        if strict:
+            raise LedgerCorrupt(f'台账结构非法（entries 必须是数组）：{target}')
+        return {'version': 1, 'entries': []}
+    data['entries'] = [e for e in data['entries'] if isinstance(e, dict)]
+    return data
 
 
 def save_ledger(data):
-    """同目录临时文件 + 原子替换，避免中断留下半份 JSON。"""
+    """同目录临时文件 + 原子替换，避免中断留下半份 JSON。调用方需已持锁。"""
     target = Path(paths.sent_ledger_path())
     target.parent.mkdir(parents=True, exist_ok=True)
     data['stats'] = {'total': len(data.get('entries', [])), 'last_run': time.strftime('%Y-%m-%d %H:%M:%S')}
@@ -88,25 +157,84 @@ def _name_hit(a, b):
     return len(ca) >= 2 and len(cb) >= 2 and (ca in cb or cb in ca)
 
 
-def should_skip(link, company='') -> tuple[bool, str]:
+def _dedupe_key(company, position=''):
+    return _core(company) + '|' + _core(position)
+
+
+def should_skip(link, company='', position='') -> tuple[bool, str]:
     normalized = _norm(link)
-    for entry in load_ledger()['entries']:
+    with ledger_lock():
+        data = load_ledger(strict=True)
+    for entry in data['entries']:
         if entry.get('status') not in BLOCKING_STATUSES:
             continue
-        label = '曾操作但未确认，需人工核对' if entry.get('status') == 'unverified' else '已投递'
+        if entry.get('status') == 'pending':
+            label = '上次操作中断（pending），需人工核对'
+        elif entry.get('status') == 'unverified':
+            label = '曾操作但未确认，需人工核对'
+        else:
+            label = '已投递'
         if normalized and _norm(entry.get('link')) == normalized:
             return True, f'{label}（link {entry.get("sent_at", "?")}）'
-        if company and _name_hit(company, entry.get('company', '')):
+        if not company:
+            continue
+        entry_position = str(entry.get('position') or '').strip()
+        # 新台账按「公司+岗位」稳定键；旧条目没有岗位时退化为公司名近似匹配。
+        if position and entry_position:
+            if _dedupe_key(company, position) == _dedupe_key(entry.get('company'), entry_position):
+                return True, f'{label}（公司+岗位「{entry.get("company", "")}/{entry_position}」）'
+        elif _name_hit(company, entry.get('company', '')):
             return True, f'{label}（公司「{entry.get("company", "")}」）'
     return False, ''
 
 
+def _mutate_ledger(mutate):
+    with ledger_lock():
+        data = load_ledger(strict=True)
+        mutate(data)
+        save_ledger(data)
+        return data
+
+
+def record_pending(link, company, position, greeting) -> str:
+    """动作前落 pending：崩溃后下一次运行会把它当阻塞项，不会静默重投。"""
+    entry_id = uuid.uuid4().hex
+    def mutate(data):
+        data['entries'].append({
+            'id': entry_id, 'link': _norm(link), 'company': company, 'position': position,
+            'greeting_len': len(greeting or ''), 'greeting_head': (greeting or '')[:15],
+            'status': 'pending', 'sent_at': time.strftime('%Y-%m-%d %H:%M:%S'), 'note': '动作前预写',
+        })
+    _mutate_ledger(mutate)
+    return entry_id
+
+
+def record_result(entry_id, link, company, position, greeting, status, note=''):
+    """把 pending 条目落为最终状态；找不到 pending（例如旧调用）则追加一条。"""
+    def mutate(data):
+        for entry in data['entries']:
+            if entry.get('id') == entry_id:
+                entry.update({'status': status, 'sent_at': time.strftime('%Y-%m-%d %H:%M:%S'), 'note': note})
+                return
+        data['entries'].append({
+            'id': entry_id, 'link': _norm(link), 'company': company, 'position': position,
+            'greeting_len': len(greeting or ''), 'greeting_head': (greeting or '')[:15],
+            'status': status, 'sent_at': time.strftime('%Y-%m-%d %H:%M:%S'), 'note': note,
+        })
+    _mutate_ledger(mutate)
+
+
 def record_sent(link, company, position, greeting, status='applied', note=''):
-    data = load_ledger()
-    data['entries'].append({'link': _norm(link), 'company': company, 'position': position,
-                            'greeting_len': len(greeting or ''), 'greeting_head': (greeting or '')[:15],
-                            'status': status, 'sent_at': time.strftime('%Y-%m-%d %H:%M:%S'), 'note': note})
-    save_ledger(data)
+    record_result(None, link, company, position, greeting, status, note)
+
+
+def _number_tokens(value):
+    """把数字切成带单位的 token：25% / 5% / 800 / 3200，不做子串匹配。"""
+    text = str(value or '').replace(',', '').replace('，', '')
+    return [token.replace(' ', '') for token in NUMBER_UNIT_RE.findall(text)]
+
+
+NUMBER_UNIT_RE = re.compile(r'\d+(?:\.\d+)?\s*%?')
 
 
 def validate_greeting(greeting, resume_text='', facts_text='', jd_text='') -> tuple[bool, list, list]:
@@ -136,8 +264,8 @@ def validate_greeting(greeting, resume_text='', facts_text='', jd_text='') -> tu
         errors.append('反问/请教句式')
     # 数字必须能在简历或事实材料找到完整数值，不能靠常见数字白名单放行。
     source = (resume_text or '') + '\n' + (facts_text or '')
-    evidence = set(NUMBER_RE.findall(source.replace(',', '').replace('，', '')))
-    for number in sorted(set(NUMBER_RE.findall(text.replace(',', '').replace('，', '')))):
+    evidence = set(_number_tokens(source))
+    for number in sorted(set(_number_tokens(text))):
         if number not in evidence:
             errors.append(f'数字「{number}」简历中无出处')
     if len(text) > LONG_WARNING_LENGTH:

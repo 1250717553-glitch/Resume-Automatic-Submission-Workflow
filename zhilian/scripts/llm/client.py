@@ -59,6 +59,30 @@ def _messages(prompt, system, messages):
     return result
 
 
+_SECRET_KEYS = ('key', 'token', 'secret', 'password', 'passwd', 'authorization', 'signature')
+
+
+def redact_url(url: str) -> str:
+    """日志/异常里的 URL 去掉 userinfo 与敏感 query 值，避免密钥落盘。"""
+    if not url:
+        return ''
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+    parts = urlsplit(str(url))
+    netloc = parts.netloc
+    if '@' in netloc:
+        netloc = netloc.rsplit('@', 1)[1]
+    query = []
+    for key, value in parse_qsl(parts.query, keep_blank_values=True):
+        lowered = key.lower()
+        query.append((key, '***' if any(word in lowered for word in _SECRET_KEYS) else value))
+    return urlunsplit((parts.scheme, netloc, parts.path, urlencode(query), ''))
+
+
+def redact_headers(headers) -> dict:
+    hidden = {'authorization', 'x-api-key', 'api-key', 'cookie', 'proxy-authorization'}
+    return {key: ('***' if str(key).lower() in hidden else value) for key, value in (headers or {}).items()}
+
+
 def _record(run_dir, record):
     targets = [Path(os.environ.get('DSH_STATE_DIR') or Path(RUNS_DIR) / '.state') / 'llm_usage.jsonl']
     if run_dir:
@@ -129,10 +153,10 @@ def _call(cfg, messages, *, stage, run_dir, max_tokens, want_json=False):
                 return content
             except (requests.Timeout, requests.ConnectionError) as exc:
                 if attempt >= cfg.max_retries:
-                    raise LLMError(f'重试 {attempt} 次后请求失败：{str(exc)[:300]}') from exc
+                    raise LLMError(f'重试 {attempt} 次后请求失败（{redact_url(endpoint)}）：{str(exc)[:300]}') from exc
                 time.sleep(_retry_delay(attempt, retry_after))
             except requests.RequestException as exc:
-                raise LLMError(f'请求失败：{str(exc)[:300]}') from exc
+                raise LLMError(f'请求失败（{redact_url(endpoint)}）：{str(exc)[:300]}') from exc
     except ConfigError as exc:
         raise LLMError(str(exc)) from exc
     finally:

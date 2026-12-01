@@ -26,7 +26,7 @@ PY = sys.executable
 
 STAGES = ["parse", "infer", "crawl", "match", "deep", "merge", "materials", "verify", "render"]
 # 这些阶段会调用大模型，跑之前必须先过配置预检
-LLM_STAGES = {"parse", "infer", "deep", "materials"}
+LLM_STAGES = ["parse", "infer", "match", "deep", "materials"]
 
 
 class StagePlanError(Exception):
@@ -67,6 +67,33 @@ def stages_needing_llm(plan: list[str]) -> list[str]:
 
 
 # ---------------------------------------------------------------- 命令拼装
+def parse_stage_models(values) -> dict[str, str]:
+    """--stage-model stage=model（可多次）：只覆盖对应阶段。"""
+    mapping: dict[str, str] = {}
+    for raw in values or []:
+        stage, sep, model = str(raw).partition('=')
+        stage, model = stage.strip(), model.strip()
+        if not sep or not stage or not model:
+            raise StagePlanError(f"--stage-model 需要 STAGE=MODEL，收到：{raw}")
+        if stage not in LLM_STAGES:
+            raise StagePlanError(f"--stage-model 未知阶段：{stage}（可选 {', '.join(LLM_STAGES)}）")
+        mapping[stage] = model
+    return mapping
+
+
+def stage_llm_flags(args: argparse.Namespace, stage: str) -> list[str]:
+    """该阶段真正生效的 LLM 参数：阶段模型 > 全局模型。"""
+    flags: list[str] = []
+    model = (getattr(args, 'stage_models', None) or {}).get(stage) or args.model
+    if model:
+        flags += ["--model", model]
+    if args.base_url:
+        flags += ["--base-url", args.base_url]
+    if args.api_key:
+        flags += ["--api-key", args.api_key]
+    return flags
+
+
 def build_stage_cmd(stage: str, args: argparse.Namespace, run_dir: str | None) -> list[str]:
     """为单个阶段拼出 argv。所有路径都显式传，避免子进程猜默认值。"""
     py = PY
@@ -75,13 +102,7 @@ def build_stage_cmd(stage: str, args: argparse.Namespace, run_dir: str | None) -
     def p(name: str) -> str:
         return str(Path(scripts) / name)
 
-    common_llm: list[str] = []
-    if args.model:
-        common_llm += ["--model", args.model]
-    if args.base_url:
-        common_llm += ["--base-url", args.base_url]
-    if args.api_key:
-        common_llm += ["--api-key", args.api_key]
+    common_llm: list[str] = stage_llm_flags(args, stage)
 
     if stage == "parse":
         if not args.resume:
@@ -245,15 +266,22 @@ def _win_quote(s: str) -> str:
     return f'"{s}"' if (" " in s or "\t" in s) else s
 
 
-def precheck_llm(args: argparse.Namespace, *, dry_run: bool) -> int:
-    cmd = [PY, str(PROJECT_ROOT / "scripts" / "stages" / "llm_check.py"), "--no-call"]
-    if args.model:
-        cmd += ["--model", args.model]
-    if args.base_url:
-        cmd += ["--base-url", args.base_url]
-    if args.api_key:
-        cmd += ["--api-key", args.api_key]
-    return run_cmd(cmd, dry_run=dry_run)
+def precheck_llm(args: argparse.Namespace, *, dry_run: bool, stages=None) -> int:
+    """按阶段预检模型配置：配置错的阶段不能再等到跑一半才暴露。"""
+    targets = list(stages or LLM_STAGES)
+    checked: set[tuple] = set()
+    for stage in targets:
+        flags = stage_llm_flags(args, stage)
+        signature = tuple(flags)
+        if signature in checked:
+            continue
+        checked.add(signature)
+        cmd = [PY, str(PROJECT_ROOT / "scripts" / "stages" / "llm_check.py"),
+               "--no-call", "--stage", stage] + flags
+        code = run_cmd(cmd, dry_run=dry_run)
+        if code != 0:
+            return code
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -286,6 +314,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--count", type=int, default=None, help="每个关键词抓取数量上限")
     ap.add_argument("--name", default=None, help="渲染时使用的姓名（默认取 profile）")
     ap.add_argument("--model", default=None)
+    ap.add_argument("--stage-model", dest="stage_model", action="append", default=[],
+                    metavar="STAGE=MODEL",
+                    help=f"按阶段覆盖模型（可多次），STAGE ∈ {', '.join(LLM_STAGES)}")
     ap.add_argument("--base-url", default=None)
     ap.add_argument("--api-key", default=None)
     ap.add_argument("--headless", dest="headless", action="store_true", default=True)
@@ -299,6 +330,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         plan = resolve_range(args.start, args.end)
+        args.stage_models = parse_stage_models(args.stage_model)
     except StagePlanError as e:
         print(f"[计划错误] {e}", file=sys.stderr)
         return 3

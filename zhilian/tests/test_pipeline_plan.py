@@ -57,7 +57,7 @@ def test_unknown_stage_is_error():
 
 def test_llm_stages_selection():
     plan = ["parse", "infer", "crawl", "match", "deep", "merge"]
-    assert pipeline.stages_needing_llm(plan) == ["parse", "infer", "deep"]
+    assert pipeline.stages_needing_llm(plan) == ["parse", "infer", "match", "deep"]
 
 
 # ---------------------------------------------------------------- build_stage_cmd
@@ -152,3 +152,21 @@ def test_ensure_qualified_pool_does_not_overwrite(tmp_path):
         json.dumps({"tier1": [{"job_id": "new"}], "tier2": []}, ensure_ascii=False), encoding="utf-8")
     assert pipeline.ensure_qualified_pool(str(tmp_path)) == 0
     assert json.loads(pool.read_text(encoding="utf-8"))[0]["job_id"] == "keep"
+
+
+def test_stage_model_only_overrides_its_stage():
+    parser = pipeline.build_parser()
+    args = parser.parse_args(['r.md', '--to', 'materials', '--model', 'global-model',
+                              '--stage-model', 'match=mm', '--stage-model', 'materials=mt'])
+    args.stage_models = pipeline.parse_stage_models(args.stage_model)
+    match_cmd = pipeline.build_stage_cmd('match', args, 'runs/x')
+    materials_cmd = pipeline.build_stage_cmd('materials', args, 'runs/x')
+    infer_cmd = pipeline.build_stage_cmd('infer', args, 'runs/x')
+    assert match_cmd[match_cmd.index('--model') + 1] == 'mm'
+    assert materials_cmd[materials_cmd.index('--model') + 1] == 'mt'
+    assert infer_cmd[infer_cmd.index('--model') + 1] == 'global-model'
+
+
+def test_stage_model_rejects_unknown_stage():
+    with pytest.raises(pipeline.StagePlanError):
+        pipeline.parse_stage_models(['nope=model'])

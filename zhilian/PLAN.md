@@ -146,3 +146,20 @@ Zhilian-Auto-Apply-Workflow/
 4. 队友：`team_task_list(ready)` → `team_task_get` → `team_task_update(claim)` → 实现 → 自测 → `complete`。
 5. Lead 写 `pipeline.py` 与 README，跑集成测试，修接口缝隙，最后统一 `pytest` + 冒烟。
 6. Lead 汇总交付，`update_goal complete`。
+
+## 7. 评审整改（2026-12-01，按 PR #1 review 执行）
+
+| # | 评审项 | 处理 | 验证 |
+|---|--------|------|------|
+| 1 | CLI 失效（parse `--output-dir`、模型参数、mode 判定、0 语义） | pipeline 按阶段解析模型并传参；parse 支持 `--run-dir` 别名；merge 缺输入/空池退 2/4；`--count 0`/`--top 0` 明确语义 | `tests/test_pipeline_plan.py`、`test_cli_smoke.py` |
+| 2 | 合并门槛可被高分覆盖、空池当成功 | `do_merge` 规则否决优先、deep 否决不回退、无候选抛 `MergeEmptyError` | `tests/test_run_matcher_merge.py` |
+| 3 | A/B 回退、状态失真、选择器串组 | 单路径执行、`planned/sent/unverified/applied/blocked` 分账、DELIVERY 组跳过 `[role=` 全页候选，登录失效停机 | `tests/test_apply_plan.py`、`test_selectors_groups.py` |
+| 4 | 台账并发/崩溃/损坏/公司名碰撞 | 文件锁 + `pending` 先写 + 损坏 fail-closed + 公司+岗位双键 | `tests/test_apply_guard.py` |
+| 5 | 材料按序号匹配、验证不看实际文件、数字子串误判 | `material_index.py` 身份解析 + `meta.job_id`/`job_id.txt`；verify 校验 application.md/PNG；token 级数字 | `test_verify_no_fabrication.py`、`test_materials.py` |
+| 6 | 抓取历史挤占名额、参数不校验 | 历史仅去重不占名额；keywords/cities/max_pages/count 启动前校验 | `tests/test_crawler_dryrun.py` |
+| 7 | 密钥落 argv/日志、预检未覆盖实际阶段 | `redact_url`、请求头脱敏；`--stages` 预检全部 LLM 阶段 | `test_cli_smoke.py`、`test_llm_config.py` |
+| 8 | 字体只认 Windows、图片兜底串岗 | 跨平台字体探测 + 缺失时报错；图片只取身份匹配目录 | `test_materials.py` |
+| 9 | 同秒 run 冲突、LATEST 竞态 | `create_run_dir` 后缀循环 + 原子指针；pipeline 使用解析后的 run_dir | `tests/test_paths_versioning.py` |
+| 10 | 无真实 CLI 测试、无 CI | `test_cli_smoke.py`；`.github/workflows/zhilian-ci.yml` | CI |
+
+全量回归：`PYTHONPATH=scripts python -m pytest tests/ -q` → **293 passed**（2026-12-01）。

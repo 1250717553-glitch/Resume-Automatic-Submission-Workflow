@@ -13,11 +13,12 @@ def main(argv=None):
             stream.reconfigure(encoding='utf-8', errors='replace')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--no-call', action='store_true')
+    parser.add_argument('--stage', default=None, help='按阶段读取 config.stages 覆盖')
     for name in ('model', 'base-url', 'api-key', 'config-path', 'protocol'):
         parser.add_argument('--' + name)
     args = parser.parse_args(argv)
     try:
-        cfg = resolve(model=args.model, base_url=args.base_url, api_key=args.api_key, config_path=args.config_path, protocol=args.protocol)
+        cfg = resolve(stage=args.stage, model=args.model, base_url=args.base_url, api_key=args.api_key, config_path=args.config_path, protocol=args.protocol)
         print(describe(cfg))
         result = check_config(cfg, make_call=not args.no_call)
     except ConfigError as exc:

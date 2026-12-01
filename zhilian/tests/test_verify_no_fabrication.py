@@ -58,3 +58,19 @@ def test_allow_whitelists_term(tmp_path):
     run = _run_dir(tmp_path, greeting="做过 QPS 3200 的订单服务，熟悉 Kafka。")
     rc = vf.main([str(run), "--allow", "Kafka"])
     assert rc == 0
+
+def test_deliverable_missing_is_flagged_when_deliver_dir_exists(tmp_path):
+    from verify import verify_no_fabrication as module
+    run = tmp_path / 'run'
+    for name in ('state', 'materials', 'deliver', 'intermediate'):
+        (run / name).mkdir(parents=True)
+    (run / 'state' / 'resume_text.txt').write_text('Python 后端，QPS 800', encoding='utf-8')
+    (run / 'state' / 'qualified_jobs.json').write_text(
+        '[{"job_id":"1","title":"后端","company":"示例","link":"https://x/1"}]', encoding='utf-8')
+    (run / 'materials' / 'greeting_1_示例.txt').write_text('关注到 后端 岗位，QPS 800。', encoding='utf-8')
+    (run / 'materials' / 'resume_1_示例.json').write_text(
+        '{"optimized_resume": {}}', encoding='utf-8')
+    assert module.main([str(run)]) == 1
+    report = __import__('json').loads((run / 'intermediate' / 'verify_report.json').read_text(encoding='utf-8'))
+    assert report['deliverable_checked'] is True
+    assert {item['missing'] for item in report['missing_deliverables']} == {'application', 'image'}

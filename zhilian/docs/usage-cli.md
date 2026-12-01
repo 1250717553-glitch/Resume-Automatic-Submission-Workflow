@@ -221,3 +221,15 @@ python scripts/deliver/apply.py <run_dir> [--yes] [--only 1,3-5 | --company 公�
 | `verify_no_fabrication` 退出 1 | 材料出现简历没有的词 | 看 `intermediate/verify_report.json`，删掉或 `--allow` |
 | render 中文方块 | 缺中文字体 | 装雅黑/黑体，或改字体候选列表 |
 | `TEAM_TASK_STALE_REVISION`（团队协作时） | 任务 revision 过期 | 重新 `team_task_get` 拿最新 revision |
+
+## 15. 评审整改后的行为变化（2026-12-01）
+
+- **运行目录版本化**：同一秒内多次建目录时自动加 `-1`、`-2` 后缀；`runs/LATEST.txt` 指向最后一次成功创建的目录，相对路径按指针所在目录解析。
+- **模型配置按阶段生效**：`--stage-model STAGE=MODEL` 只作用于对应阶段（infer/match/deep/materials/verify），不再被全局 `--model` 覆盖；`llm_check --stages m1,m2` 预检的正是流水线实际会调用的阶段。
+- **merge 的失败必须是非零**：缺 `intermediate/deep_results.json` 退 **2**；规则否决/深析否决后没有任何候选退 **4**（不再写空池当成功）。规则否决（`cannot_apply` / `tier4`）优先于 deep 高分；deep 明确"不投"不会被分数阈值救回。
+- **dry-run 不造目录**：`run_matcher --dry-run`、`pipeline --dry-run`、`crawl_jobs --dry-run`（无 `--dump-html` 时打印抓取计划）都能在运行目录不存在时给出计划并退 0；`--count 0` 表示只探测不写数据，负数退 2。
+- **投递 A/B 单路径**：一键投递（A）失败不会自动回退到 IM（B）；每条动作前写 `pending`，崩溃后该岗位保持阻塞，不会自动重投；台账损坏或锁超时退 **3**，登录缺失/验证码/全部 `blocked` 退 **4**；`--image` 不存在或为空退 **2**。
+- **材料按身份归属**：`materials/resume_{i}_*.json` 带 `meta.job_id`，`materials/greeting_{i}_*.txt` 与 `deliver/#i-*/` 目录通过 `job_id.txt` 标记绑定当前候选池身份；筛选/重新合并导致序号变化时，`write_application_md`、`apply`、`verify_no_fabrication` 会按身份找回，找不到或身份不符直接报错，不会把别的岗位简历/图片挂上去。
+- **反造假报告**：新增 `missing_materials`、`missing_deliverables`、`deliverable_checked`；`deliver/` 目录存在时，`岗位信息+招呼语.md` 或长图缺失会影响 `ok`（此前只查中间 JSON，空转也能报 ok）。数字按 token 级比对并保留单位（`25%` 不等于 `5%`）。
+- **字体**：Windows/macOS/Linux 常见中文字体自动探测（含 `fc-match` 兜底），全部缺失时**报错中止**，不再静默用默认字体产出乱码长图。
+- **抓取**：`keywords`/`cities`/`max_pages`/`count_per_keyword` 非法时在启动浏览器前退 2；历史 CSV 仍参与去重，但已去重岗位不占本轮 `--count` 名额。

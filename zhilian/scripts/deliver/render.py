@@ -9,14 +9,42 @@ from stages.gen_materials import load_jobs, parse_only, safe_name
 from deliver.write_application_md import job_directory, find_material
 
 
+FONT_CANDIDATES = (
+    'C:/Windows/Fonts/msyh.ttc', 'C:/Windows/Fonts/msyhbd.ttc',
+    'C:/Windows/Fonts/simhei.ttf', 'C:/Windows/Fonts/simsun.ttc',
+    'C:/Windows/Fonts/Deng.ttf', 'C:/Windows/Fonts/DengXian.ttf',
+    '/System/Library/Fonts/PingFang.ttc', '/System/Library/Fonts/Hiragino Sans GB.ttc',
+    '/System/Library/Fonts/STHeiti Medium.ttc',
+    '/usr/share/fonts/truetype/wqy/wqy-microhei.ttc', '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
+    '/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc', '/usr/share/fonts/truetype/noto/NotoSerifCJK-Regular.ttc',
+    '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+)
+
+
+def _find_font() -> str:
+    for candidate in FONT_CANDIDATES:
+        if Path(candidate).is_file():
+            return candidate
+    # 免安装字体探测（fontconfig），没有就直接失败，避免产出不可读的长图。
+    import subprocess
+    for family in ('Noto Sans CJK SC', 'WenQuanYi Micro Hei', 'Microsoft YaHei', 'PingFang SC'):
+        try:
+            out = subprocess.run(['fc-match', '-f', '%{file}', family], capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            break
+        if out.returncode == 0 and out.stdout.strip() and Path(out.stdout.strip()).is_file():
+            return out.stdout.strip()
+    raise RuntimeError('未找到可用的中文字体（尝试 msyh/PingFang/Noto/WQY）；'
+                       '请安装中文字体或把字体文件放到系统字体目录，渲染已中止以免生成不可读长图。')
+
+
 def load_fonts():
     from PIL import ImageFont
-    for name in ('msyh.ttc', 'msyhbd.ttc', 'simhei.ttf', 'simsun.ttc'):
-        path = Path('C:/Windows/Fonts') / name
-        if path.is_file():
-            return {size: ImageFont.truetype(str(path), size) for size in (30, 36, 52)}
-    print('警告：未找到中文字体，使用默认字体继续，中文可能不可读', file=sys.stderr)
-    return {size: ImageFont.load_default(size=size) for size in (30, 36, 52)}
+    path = _find_font()
+    try:
+        return {size: ImageFont.truetype(path, size) for size in (30, 36, 52)}
+    except OSError as exc:
+        raise RuntimeError(f'字体文件无法加载：{path}（{exc}）') from exc
 
 
 def render_profile(profile, target):

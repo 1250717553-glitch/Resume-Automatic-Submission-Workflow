@@ -14,12 +14,27 @@ def main(argv=None):
     parser.add_argument('--params', required=True, help='crawl_params.json 路径')
     parser.add_argument('--run-dir', required=True, help='本轮运行目录')
     parser.add_argument('--headless', action=argparse.BooleanOptionalAction, default=True)
-    parser.add_argument('--count', type=int, default=None, help='每个关键词/城市的岗位上限；0 不限')
+    parser.add_argument('--count', type=int, default=None,
+                        help='每个关键词/城市的岗位上限；0=不限；缺省读取 crawl_params.json')
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--dump-html', help='dry-run 时读取；真实抓取时保存列表 HTML')
     args = parser.parse_args(argv)
+    if args.count is not None and args.count < 0:
+        print(f'--count 不能为负数：{args.count}', file=sys.stderr)
+        return 2
     try:
         params = json.loads(Path(args.params).read_text(encoding='utf-8-sig'))
+        if args.dry_run and not args.dump_html:
+            # plan-only：不启动浏览器、不要求登录态、不写盘。
+            print(json.dumps({
+                'dry_run': True,
+                'keywords': params.get('keywords') or [],
+                'cities': params.get('cities') or [],
+                'count_limit': args.count if args.count is not None else params.get('count_per_keyword'),
+                'max_pages': params.get('max_pages'),
+                'note': '不会启动浏览器；真实抓取需要登录态，提供 --dump-html 可离线解析',
+            }, ensure_ascii=False, indent=2))
+            return 0
         params['run_dir'] = str(Path(args.run_dir).resolve())
         from datetime import datetime
         output = Path(job_data_dir()) / (datetime.now().strftime('%Y-%m-%d_%H-%M-%S_%f') + '.csv')
@@ -29,6 +44,7 @@ def main(argv=None):
             target = Path(crawl_summary_path(args.run_dir))
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding='utf-8')
+        # summary 由 crawler.crawl 统一打印（含 dry-run），这里不再重复输出。
         return 0
     except CrawlBlocked as exc:
         print(str(exc), file=sys.stderr)

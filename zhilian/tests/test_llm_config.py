@@ -48,3 +48,12 @@ def test_bad_file(tmp_path):
         resolve(config_path=str(file), env={})
     with pytest.raises(ConfigError):
         resolve(config_path=str(tmp_path / 'none'), env={'ZHAOPIN_LLM_TIMEOUT': '-1'})
+
+
+def test_redact_url_hides_userinfo_and_query_secrets():
+    from llm.client import redact_url
+    hidden = redact_url('https://user:pass@api.example.com/v1?api_key=SECRET&foo=1')
+    assert 'SECRET' not in hidden
+    assert 'pass' not in hidden
+    assert 'api.example.com' in hidden and 'foo=1' in hidden
+    assert redact_url('') == ''

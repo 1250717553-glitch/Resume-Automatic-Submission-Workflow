@@ -7,10 +7,11 @@ import sys
 import unicodedata
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from paths import resume_text_path, intermediate_dir
+from paths import resume_text_path, intermediate_dir, deliver_dir
 from stages.gen_materials import load_jobs, parse_only
 from stages.parse_resume import write_json
-from deliver.write_application_md import find_material
+from deliver.material_index import MaterialMismatch, resolve_material
+from deliver.write_application_md import job_directory
 
 CHINESE_TECH = ('机器学习', '深度学习', '大模型', '人工智能', '计算机视觉', '自然语言处理', '数据分析', '数据仓库', '微服务', '分布式', '容器化', '云原生', '自动化测试', '持续集成', '负载均衡', '消息队列', '向量数据库', '爬虫', '多线程', '多进程', '高并发', '高可用', '推荐系统', '强化学习', '神经网络', '量化交易', '知识图谱')
 
@@ -61,10 +62,28 @@ def main(argv=None):
             raise ValueError('原简历文本为空，无法核查')
         allowed = {normalize(x) for group in args.allow for x in re.split('[,，]', group) if x.strip()}
         jobs = load_jobs(args.run_dir)
-        suspects, checked = [], 0
+        suspects, checked, missing_materials, missing_deliverables = [], 0, [], []
+        # 交付目录存在时，才要求 application.md/PNG 真实落盘（materials 阶段之后即应生成）；
+        # 只有材料的中间态不把"还没渲染"当作造假/失败。
+        deliverable_checked = Path(deliver_dir(args.run_dir)).is_dir()
         for index in parse_only(args.only, len(jobs)):
+            job = jobs[index - 1]
+            for label, path in (('greeting', resolve_material(args.run_dir, job, 'greeting', index=index)),
+                                ('resume', resolve_material(args.run_dir, job, 'resume', index=index))):
+                if path is None or not Path(path).is_file() or Path(path).stat().st_size == 0:
+                    missing_materials.append({'index': index, 'company': job.get('company', ''), 'missing': label})
+            if deliverable_checked:
+                folder = Path(job_directory(args.run_dir, index, job))
+                md = folder / '岗位信息+招呼语.md'
+                if not md.is_file() or md.stat().st_size == 0:
+                    missing_deliverables.append({'index': index, 'company': job.get('company', ''), 'missing': 'application'})
+                if not folder.is_dir() or not sorted(folder.glob('*.png')):
+                    missing_deliverables.append({'index': index, 'company': job.get('company', ''), 'missing': 'image'})
             for kind, suffix in (('greeting', '.txt'), ('resume', '.json')):
-                source = find_material(args.run_dir, kind, index, suffix)
+                try:
+                    source = resolve_material(args.run_dir, job, kind, index=index)
+                except MaterialMismatch:
+                    raise
                 if source is None:
                     continue
                 text = source.read_text(encoding='utf-8')
@@ -79,7 +98,9 @@ def main(argv=None):
                     word = normalize(term)
                     if word not in original and word not in allowed:
                         suspects.append({'index': index, 'company': jobs[index - 1].get('company', ''), 'term': term, 'where': source.name})
-        report = {'ok': not suspects and checked > 0, 'suspects': suspects, 'checked': checked}
+        report = {'ok': not suspects and not missing_deliverables and checked > 0, 'suspects': suspects,
+                  'missing_materials': missing_materials, 'missing_deliverables': missing_deliverables,
+                  'checked': checked, 'deliverable_checked': deliverable_checked}
         write_json(Path(intermediate_dir(args.run_dir)) / 'verify_report.json', report)
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return 0 if report['ok'] else 1

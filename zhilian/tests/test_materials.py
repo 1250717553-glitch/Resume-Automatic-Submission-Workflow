@@ -49,7 +49,9 @@ def test_generation_clips_skills_and_writes_md(tmp_path, monkeypatch):
     assert any('Kubernetes' in x for x in bundle['suggestions'])
     assert write_application_md.main([str(tmp_path), '--all']) == 0
     folder = tmp_path / 'deliver/#1-甲乙[测试]-开发工程师'
-    assert {p.name for p in folder.iterdir()} == {'岗位信息+招呼语.md', '优化建议.md', '优化简历.md'}
+    names = {p.name for p in folder.iterdir()}
+    assert names >= {'岗位信息+招呼语.md', '优化建议.md', '优化简历.md'}
+    assert 'job_id.txt' in names
     assert 'Python' in (folder / '优化简历.md').read_text(encoding='utf-8')
     assert (tmp_path / 'deliver/#2-二公司-测试工程师/优化简历.md').exists()
     assert render.main([str(tmp_path), '--only', '1', '--headless']) == 0

@@ -36,6 +36,7 @@ from paths import (  # noqa: E402
     intermediate_dir,
     deliver_dir,
     job_data_dir,
+    get_latest_run_dir,
 )
 from matcher.requirements import extract_requirements  # noqa: E402
 from matcher.scoring import score_job, classify  # noqa: E402
@@ -52,6 +53,14 @@ CSV_FIELDS = [
 
 # merge 保留阈值：deep verdict 不是"投"时，score≥此值仍视为值得投递
 MERGE_SCORE_THRESHOLD = 70
+
+
+class MergeInputError(RuntimeError):
+    """merge 缺少必要输入（deep_results.json 等）。"""
+
+
+class MergeEmptyError(RuntimeError):
+    """没有任何岗位通过合并门槛；不写空池，退出非零。"""
 
 TIERS = ('tier1', 'tier2', 'tier3', 'tier4')
 
@@ -187,13 +196,13 @@ def do_merge(run_dir: str, force: bool = False) -> list[dict] | None:
 
     deep_results_file = os.path.join(intermediate_dir(run_dir), 'deep_results.json')
     if not os.path.exists(deep_results_file):
-        print(f'[merge] 未找到 {deep_results_file}，请先跑 deep_analyze.py')
-        return None
+        raise MergeInputError(f'未找到 {deep_results_file}，请先跑 deep_analyze.py')
 
     deep = _read_json(deep_results_file)
 
     # 建立 job_id / link → 原始岗位字段 的索引（来自 scored_jobs.json）
     job_index: dict[str, dict] = {}
+    quick_gate: dict[str, dict] = {}
     scored_file = scored_jobs_path(run_dir)
     if os.path.exists(scored_file):
         scored = _read_json(scored_file)
@@ -202,6 +211,7 @@ def do_merge(run_dir: str, force: bool = False) -> list[dict] | None:
                 for key in (str(job.get('job_id') or ''), _normalize_link(job.get('link'))):
                     if key:
                         job_index[key] = job
+                        quick_gate[key] = {'tier': tier, 'category': str(job.get('category') or '')}
 
     # deep 结果可能是 {job_id: item} 或 [item,...]
     if isinstance(deep, dict):
@@ -211,25 +221,47 @@ def do_merge(run_dir: str, force: bool = False) -> list[dict] | None:
 
     kept: list[tuple[float, dict]] = []
     analysis: dict[str, dict] = {}
+    rejected_gate = 0
+    rejected_rule = 0
     for jid, item in pairs:
         if not isinstance(item, dict):
             continue
         score = float(item.get('score') or 0)
-        verdict = str(item.get('verdict') or '')
+        verdict = str(item.get('verdict') or '').strip()
+        canonical = str(jid)
+        gate = quick_gate.get(canonical) or quick_gate.get(_normalize_link(canonical)) or {}
         # match_analysis.json 只需要 score/verdict/reasons/gaps 四项
-        analysis[str(jid)] = {
+        record = {
             'score': int(score),
             'verdict': verdict or ('投' if score >= MERGE_SCORE_THRESHOLD else '不投'),
             'reasons': list(item.get('reasons') or []),
             'gaps': list(item.get('gaps') or []),
         }
-        if verdict == '投' or score >= MERGE_SCORE_THRESHOLD:
-            job = job_index.get(str(jid)) or job_index.get(_normalize_link(jid)) or item.get('job') or {}
-            kept.append((score, job))
+        # 规则否决优先：快速评分判 cannot_apply 或落在最低档的岗位不得进入候选池。
+        if gate.get('category') == 'cannot_apply' or gate.get('tier') == 'tier4':
+            record['verdict'] = '不投'
+            analysis[canonical] = record
+            rejected_rule += 1
+            continue
+        # deep 明确判"不投"一律不合并；只有缺失 verdict 时才用分数阈值兜底。
+        keep = verdict == '投' or (not verdict and score >= MERGE_SCORE_THRESHOLD)
+        if not keep:
+            analysis[canonical] = record
+            rejected_gate += 1
+            continue
+        analysis[canonical] = record
+        job = job_index.get(canonical) or job_index.get(_normalize_link(canonical)) or item.get('job') or {}
+        kept.append((score, job))
 
     # 顺序即下游序号：按 deep 分数从高到低
     kept.sort(key=lambda pair: pair[0], reverse=True)
     qualified = [_strip_to_csv_fields(job) for _, job in kept]
+
+    if not qualified:
+        raise MergeEmptyError(
+            f'没有岗位通过合并门槛（deep 条数 {len(pairs)}，规则否决 {rejected_rule}，'
+            f'评分/verdict 否决 {rejected_gate}）；不写空池，请检查输入或降低门槛'
+        )
 
     _write_json(qpath, qualified)
     _write_json(match_analysis_path(run_dir), analysis)
@@ -258,14 +290,36 @@ def build_parser() -> argparse.ArgumentParser:
                         help='合并 deep_results + scored_jobs 写出 qualified_jobs.json')
     parser.add_argument('--force', action='store_true',
                         help='merge 时覆盖已存在的 qualified_jobs.json')
-    parser.add_argument('--profile', required=True, help='profile.json 路径')
-    parser.add_argument('--output-dir', required=True, help='运行目录（run_dir）')
-    parser.add_argument('--top', type=int, default=30, help='deep 模式取前 N 个岗位（默认 30）')
+    parser.add_argument('--profile', help='profile.json 路径（--dry-run 时可省略）')
+    parser.add_argument('--output-dir', help='运行目录（run_dir；--dry-run 时省略则用 runs/LATEST）')
+    parser.add_argument('--top', type=int, default=30, help='deep 模式取前 N 个岗位（默认 30；0 明确表示不取）')
+    parser.add_argument('--dry-run', action='store_true',
+                        help='只打印计划与预估 LLM 调用次数，不评分、不调用 LLM、不写文件')
     return parser
+
+
+def _dry_run(args) -> int:
+    run_dir = str(Path(args.output_dir).resolve()) if args.output_dir else str(get_latest_run_dir() or '')
+    print('[matcher] dry-run：不评分、不调用 LLM、不写文件')
+    print(f'  mode={args.mode} top={args.top} profile={args.profile or "<未指定>"} run_dir={run_dir or "<无>"}')
+    jobs, csv_path = load_latest_jobs()
+    if not jobs:
+        print('[matcher] job_data/ 下没有可用的岗位 CSV，请先跑 crawl 阶段', file=sys.stderr)
+        return 1
+    calls = max(0, args.top) if args.mode == 'deep' else 0
+    print(f'  候选岗位 {len(jobs)} 个 ← {csv_path}')
+    print(f'  预计 LLM 调用：≤ {calls} 次（deep 模式）；quick 模式 0 次')
+    print(f'  输出：{scored_jobs_path(run_dir) if run_dir else "<未指定运行目录>"}')
+    return 0
 
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    if args.dry_run:
+        return _dry_run(args)
+    if not args.profile or not args.output_dir:
+        print('需要 --profile 与 --output-dir（--dry-run 时可省略）', file=sys.stderr)
+        return 2
     run_dir = str(Path(args.output_dir).resolve())
     _ensure_dirs(run_dir)
 
@@ -278,7 +332,14 @@ def main(argv=None) -> int:
 
     # ---- 仅合并 ----
     if args.merge:
-        qualified = do_merge(run_dir, force=args.force)
+        try:
+            qualified = do_merge(run_dir, force=args.force)
+        except MergeInputError as exc:
+            print(f'[merge] {exc}', file=sys.stderr)
+            return 2
+        except MergeEmptyError as exc:
+            print(f'[merge] {exc}', file=sys.stderr)
+            return 4
         scored_file = scored_jobs_path(run_dir)
         scored_view = _read_json(scored_file) if os.path.exists(scored_file) else (qualified or [])
         report = write_matching_report(run_dir, scored_view)

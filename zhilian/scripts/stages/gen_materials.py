@@ -124,7 +124,11 @@ def main(argv=None):
                         warning = 'warning：已裁掉原档案没有的技能：' + '、'.join(removed)
                         logging.warning('#%s %s', index, warning)
                         suggestions.append(warning)
-                    write_json(resume, {'optimized_resume': optimized, 'suggestions': suggestions})
+                    write_json(resume, {
+                        'meta': {'job_id': str(job.get('job_id') or ''), 'title': str(job.get('title') or ''),
+                                 'company': str(job.get('company') or ''), 'link': str(job.get('link') or '')},
+                        'optimized_resume': optimized, 'suggestions': suggestions,
+                    })
                 except Exception as exc:
                     failures.append('resume: ' + str(exc))
             if failures:

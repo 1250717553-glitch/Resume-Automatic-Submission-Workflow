@@ -30,9 +30,27 @@ def test_company_normalization(name):
 
 def test_corrupt_ledger(ledger):
     ledger.write_text('{broken', encoding='utf-8')
+    # 只读展示可以降级为空；任何会写台账或据此判定的路径必须显式报错。
     assert guard.load_ledger()['entries'] == []
+    with pytest.raises(guard.LedgerCorrupt):
+        guard.should_skip('url')
     ledger.write_text('{"entries":null}', encoding='utf-8')
-    assert not guard.should_skip('url')[0]
+    with pytest.raises(guard.LedgerCorrupt):
+        guard.should_skip('url')
+
+
+def test_pending_blocks_until_finalized():
+    entry_id = guard.record_pending('https://example.com/p', '星河', '开发', '有接口经验')
+    assert guard.should_skip('https://example.com/p')[0]
+    guard.record_result(entry_id, 'https://example.com/p', '星河', '开发', '有接口经验', 'sent', 'ok')
+    entry = guard.load_ledger()['entries'][0]
+    assert entry['status'] == 'sent' and entry['id'] == entry_id
+
+
+def test_dedupe_uses_company_and_position():
+    guard.record_sent('https://example.com/a', '星河科技有限公司', '后端开发', '')
+    assert guard.should_skip('https://example.com/b', '星河网络股份有限公司', '后端开发')[0]
+    assert not guard.should_skip('https://example.com/b', '星河网络股份有限公司', '测试工程师')[0]
 
 
 def test_failed_is_retryable_unverified_is_blocked():
@@ -70,3 +88,34 @@ def test_fix_idempotent():
     assert len(fixed) <= 120
     assert '您好' not in fixed and '请问' not in fixed
     assert guard.fix_greeting('负责接口开发。') == '负责接口开发。'
+
+
+
+def test_pending_blocks_resend_until_result(tmp_path, monkeypatch):
+    import deliver.apply_guard as guard
+    guard.paths.sent_ledger_path = lambda: str(tmp_path / 'ledger.json')
+    entry = guard.record_pending('https://example.com/1', '示例公司', '后端工程师', '您好')
+    assert entry
+    skip, _ = guard.should_skip('https://example.com/1', '示例公司', '后端工程师')
+    assert skip is True
+    guard.record_result(entry, 'https://example.com/1', '示例公司', '后端工程师', '您好', 'failed', '页面超时')
+    skip, _ = guard.should_skip('https://example.com/1', '示例公司', '后端工程师')
+    assert skip is False
+
+
+def test_corrupt_ledger_fails_closed(tmp_path, monkeypatch):
+    import deliver.apply_guard as guard
+    ledger = tmp_path / 'ledger.json'
+    ledger.write_text('{broken json', encoding='utf-8')
+    guard.paths.sent_ledger_path = lambda: str(ledger)
+    with pytest.raises(guard.LedgerCorrupt):
+        guard.load_ledger(strict=True)
+    with pytest.raises(guard.LedgerCorrupt):
+        guard.record_pending('https://example.com/2', '公司', '岗位', '您好')
+
+
+def test_numeric_tokens_keep_units_and_do_not_substring_match():
+    from deliver.apply_guard import _number_tokens
+    tokens = _number_tokens('QPS 从 800 提升到 3200，转化率 25%，面试 5 轮')
+    assert '800' in tokens and '3200' in tokens and '25%' in tokens
+    assert '5' in tokens and '25' not in tokens

@@ -15,24 +15,34 @@ from paths import (qualified_jobs_path, profile_path, resume_text_path, material
 from deliver import apply_guard
 from zhilian import selectors
 from zhilian.parsers import normalize_link
+from deliver.material_index import marker_matches, resolve_material
 
 MAX_APPLICATIONS = 50
 INTERVAL_SECONDS = (3, 5)
 
 
-def _job_folders(run_dir, index):
+def _job_folders(run_dir, index, job=None):
     root = Path(deliver_dir(run_dir))
-    return sorted(p for p in root.iterdir() if p.is_dir() and p.name.startswith(f'#{index}-')) if root.exists() else []
+    folders = sorted(p for p in root.iterdir() if p.is_dir() and p.name.startswith(f'#{index}-')) if root.exists() else []
+    if job is not None:
+        # 有身份标记就只认标记匹配的目录；无标记（旧数据）保留兼容，不静默串到别的岗位。
+        marked = [p for p in folders if (p / 'job_id.txt').is_file()]
+        if marked:
+            folders = [p for p in marked if marker_matches(p, job)]
+    return folders
 
 
-def _greeting(run_dir, index):
-    for folder in _job_folders(run_dir, index):
+def _greeting(run_dir, index, job=None):
+    for folder in _job_folders(run_dir, index, job):
         md = folder / '岗位信息+招呼语.md'
         if md.is_file():
             text = md.read_text(encoding='utf-8')
             match = re.search(r'^##\s*招呼语[^\n]*\n(.*?)(?=^##\s|\Z)', text, re.M | re.S)
             if match and match.group(1).strip() not in ('', '（未生成）'):
                 return match.group(1).strip()
+    if job is not None:
+        path = resolve_material(run_dir, job, 'greeting', index=index)
+        return path.read_text(encoding='utf-8').strip() if path else ''
     root = Path(materials_dir(run_dir))
     matches = sorted(p for p in root.iterdir() if p.name.startswith(f'greeting_{index}_') and p.suffix == '.txt') if root.exists() else []
     if len(matches) > 1:
@@ -47,7 +57,7 @@ def build_plan(run_dir, jobs, indexes, person, want_image, shared_image=None, sh
             raise ValueError(f'序号超出范围：{index}')
         job = jobs[index - 1]
         link = normalize_link(str(job.get('link') or '').strip())
-        greeting = str(shared_greeting).strip() if shared_greeting is not None else _greeting(run_dir, index)
+        greeting = str(shared_greeting).strip() if shared_greeting is not None else _greeting(run_dir, index, job)
         skip, reasons = False, []
         if not link:
             skip = True
@@ -61,7 +71,8 @@ def build_plan(run_dir, jobs, indexes, person, want_image, shared_image=None, sh
             reasons.append('缺招呼语，请生成材料或指定 --greeting')
         image = ''
         if want_image:
-            candidates = [Path(shared_image).expanduser().resolve()] if shared_image else [p for folder in _job_folders(run_dir, index) for p in sorted(folder.glob('*.png'))]
+            candidates = ([Path(shared_image).expanduser().resolve()] if shared_image
+                          else [p for folder in _job_folders(run_dir, index, job) for p in sorted(folder.glob('*.png'))])
             if not shared_image and person:
                 candidates.sort(key=lambda p: not p.name.startswith(str(person) + '-'))
             image = next((str(p.resolve()) for p in candidates if p.is_file() and p.stat().st_size), '')
@@ -96,9 +107,10 @@ def _locator(value):
 
 
 def _find(page, name, timeout=0.3):
+    delivery_names = set(getattr(selectors, 'DELIVERY', {}) or {})
     for candidate in _group(name):
-        # 契约要求 role 兜底仅限弹窗内；当前无弹窗作用域，不能全页盲选。
-        if name == 'online_resume' and "[role=" in candidate:
+        # 作用域只在 login/detail/delivery 三组内；没有弹窗上下文时禁止全页 role 盲选。
+        if name in delivery_names and "[role=" in candidate:
             continue
         element = page.ele(_locator(candidate), timeout=timeout)
         if element:
@@ -151,68 +163,76 @@ def _message_count(page, greeting):
     return found
 
 
+def _open_path(page) -> str:
+    """判定本轮唯一入口：A=立即申请，B=聊一聊；都不满足则 planned。"""
+    if _find(page, 'apply_button')[0]:
+        return 'A'
+    if _find(page, 'chat_button')[0] or _find(page, 'chat_input')[0]:
+        return 'B'
+    return ''
+
+
+def _upload_image(page, item, note):
+    upload, candidate = _find(page, 'upload_input')
+    if not upload:
+        return note + '；未找到文件输入控件，图片未发送'
+    print(f'将上传 selectors.upload_input: {candidate}')
+    upload.input(item['image'])
+    return note + '；图片已交给上传控件，附件接收未验证'
+
+
 def _deliver_one(page, item, job):
     page.get(item['link'])
     _captcha(page)
     if _applied(page):
         return 'applied', '页面原已投递，已核实并补记台账'
-    acted = False
-    # 待实测确认：A 路径按钮、简历选择与提交均由集中选择器提供。
-    try:
-        # 点击抛异常也可能已经送达，先标记风险，只有正常返回 False 才撤销。
-        acted = True
-        acted = _click(page, 'apply_button')
-        if acted:
+    path = _open_path(page)
+    if not path:
+        return 'planned', 'A/B 均无可见入口，未点击任何按钮'
+    if path == 'A':
+        try:
+            if not _click(page, 'apply_button'):
+                return 'unverified', 'A 按钮点击前消失，未执行任何申请'
             _click(page, 'online_resume')
-            image_note = ''
+            note = 'A 路径已提交'
             if item.get('image'):
-                upload, candidate = _find(page, 'upload_input')
-                if upload:
-                    print(f'将上传 selectors.upload_input: {candidate}')
-                    upload.input(item['image'])
-                    image_note = '；图片已交给上传控件，附件接收未验证'
-                else:
-                    image_note = '；未找到文件输入控件，图片未发送'
+                note = _upload_image(page, item, note)
             _click(page, 'submit_button')
             if _applied(page):
-                return 'applied', 'verified：A 路径已申请/已投递回读通过' + image_note
+                return 'applied', 'verified：A 路径已申请/已投递回读通过' + note
+            return 'unverified', 'A 路径已点击但未回读到已投递状态，需人工核对' + note
+        except CaptchaStop:
+            raise
+        except Exception as exc:
+            return 'unverified', f'A 路径执行异常：{exc}；需核对是否实际送达'
+    # B 路径：必须先能定位输入框或聊一聊按钮，否则不点击。
+    try:
+        acted = False
         editor, _ = _find(page, 'chat_input')
-        # None 是未知；仍以实际输入框或按钮判定，不能把 None 当成 False。
-        if not editor and job.get('can_chat') is not False:
-            previously_acted = acted
-            acted = True
-            acted = _click(page, 'chat_button') or previously_acted
+        if not editor:
+            acted = _click(page, 'chat_button')
             editor, _ = _find(page, 'chat_input', timeout=1)
-        if editor:
-            before = _message_count(page, item['greeting'])
-            editor.input(item['greeting'], clear=True)
-            previously_acted = acted
-            acted = True
-            sent_clicked = _click(page, 'send_button')
-            acted = sent_clicked or previously_acted
-            if sent_clicked:
-                for _ in range(3):
-                    _captcha(page)
-                    if _message_count(page, item['greeting']) > before:
-                        note = 'verified：B 路径新消息气泡回读通过'
-                        if item['image']:
-                            upload, candidate = _find(page, 'upload_input')
-                            if upload:
-                                print(f'将上传 selectors.upload_input: {candidate}')
-                                try:
-                                    upload.input(item['image'])
-                                    note += '；图片已交给上传控件，附件发送未验证'
-                                except Exception as exc:
-                                    note += f'；图片上传失败：{exc}'
-                            else:
-                                note += '；未找到文件输入控件，图片未发送'
-                        return 'sent', note
-                    time.sleep(0.5)
-        return ('unverified' if acted else 'failed'), ('已点击但无成功回读，需人工核对' if acted else 'A/B 路径均未找到可用入口')
+        if not editor:
+            return ('unverified' if acted else 'planned'), 'B 入口不可用，未找到输入框'
+        before = _message_count(page, item['greeting'])
+        editor.input(item['greeting'], clear=True)
+        acted = True
+        sent_clicked = _click(page, 'send_button')
+        acted = sent_clicked or acted
+        if sent_clicked:
+            for _ in range(3):
+                _captcha(page)
+                if _message_count(page, item['greeting']) > before:
+                    note = 'verified：B 路径新消息气泡回读通过'
+                    if item['image']:
+                        note = _upload_image(page, item, note)
+                    return 'sent', note
+                time.sleep(0.5)
+        return ('unverified' if acted else 'failed'), ('已点击发送但无气泡回读，需人工核对' if acted else '未找到发送按钮')
     except CaptchaStop:
         raise
     except Exception as exc:
-        return ('unverified' if acted else 'failed'), f'执行异常：{exc}；需核对是否实际送达'
+        return 'unverified', f'B 路径执行异常：{exc}；需核对是否实际送达'
 
 
 def _parse_indexes(spec, total):
@@ -233,6 +253,7 @@ def _parse_indexes(spec, total):
 def _execute(plan, jobs, run_dir, headless):
     # 惰性导入严格放在 --yes 分支；帮助和演练不会加载 DrissionPage。
     from DrissionPage import ChromiumPage, ChromiumOptions
+    from zhilian.crawler import check_login_status
     options = ChromiumOptions()
     options.set_user_data_path(str(Path(RUNS_DIR) / 'chrome_user_data'))
     if headless:
@@ -240,6 +261,14 @@ def _execute(plan, jobs, run_dir, headless):
     page = ChromiumPage(options)
     results = []
     halted = False
+    state = check_login_status(page)
+    if state in ('captcha', 'need_login'):
+        reason = '验证码拦截' if state == 'captcha' else '登录态失效'
+        for item in plan:
+            results.append({**item, 'status': 'blocked', 'note': reason})
+        print(f'汇总：blocked={len(plan)}（{reason}，未执行任何投递）')
+        page.quit()
+        return 4
     try:
         for item in plan:
             if item['skip']:
@@ -253,13 +282,16 @@ def _execute(plan, jobs, run_dir, headless):
             if duplicate:
                 results.append({**item, 'status': 'skipped', 'note': reason})
                 continue
+            # 动作前先落 pending：进程中断时，下一次运行会把它当阻塞项。
+            entry_id = apply_guard.record_pending(item['link'], item['company'], item['title'], item['greeting'])
             try:
                 status, note = _deliver_one(page, item, jobs[item['index'] - 1])
             except CaptchaStop as exc:
-                status, note, halted = 'unverified', str(exc), True
+                status, note, halted = 'blocked', str(exc), True
             except Exception as exc:
                 status, note = 'failed', f'打开详情失败：{exc}'
-            apply_guard.record_sent(item['link'], item['company'], item['title'], item['greeting'], status=status, note=note)
+            apply_guard.record_result(entry_id, item['link'], item['company'], item['title'],
+                                      item['greeting'], status=status, note=note)
             results.append({**item, 'status': status, 'note': note})
             print(f'#{item["index"]} {status}: {note}')
             Path(apply_log_path(run_dir)).parent.mkdir(parents=True, exist_ok=True)
@@ -270,9 +302,14 @@ def _execute(plan, jobs, run_dir, headless):
         page.quit()
     success = sum(r['status'] in ('applied', 'sent') for r in results)
     skipped = sum(r['status'] == 'skipped' for r in results)
+    planned = sum(r['status'] == 'planned' for r in results)
+    blocked = sum(r['status'] == 'blocked' for r in results)
     unverified = sum(r['status'] == 'unverified' for r in results)
     failed = sum(r['status'] == 'failed' for r in results)
-    print(f'汇总：成功 verified={success} / 跳过={skipped} / 失败={failed} / 未确认 unverified={unverified}')
+    print(f'汇总：成功 verified={success} / 跳过={skipped} / 计划未动 planned={planned} / '
+          f'受阻 blocked={blocked} / 失败={failed} / 未确认 unverified={unverified}')
+    if blocked:
+        return 4
     return 3 if failed or unverified else 0
 
 
@@ -288,6 +325,11 @@ def main(argv=None) -> int:
     parser.add_argument('--no-image', action='store_true')
     parser.add_argument('--headless', action='store_true')
     args = parser.parse_args(argv)
+    if args.image:
+        shared = Path(args.image).expanduser()
+        if not shared.is_file() or shared.stat().st_size <= 0:
+            print(f'--image 不是可用图片或大小为 0：{shared}', file=sys.stderr)
+            return 2
     try:
         root = Path(args.run_dir).resolve()
         jobs = json.loads(Path(qualified_jobs_path(root)).read_text(encoding='utf-8'))
@@ -329,6 +371,12 @@ def main(argv=None) -> int:
             print(f'汇总：成功 verified=0 / 跳过={len(plan)} / 失败=0 / 未确认 unverified=0')
             return 0
         return _execute(plan, jobs, root, args.headless)
+    except apply_guard.LedgerCorrupt as exc:
+        print(f'台账损坏，已停止且未覆盖原文件：{exc}', file=sys.stderr)
+        return 3
+    except apply_guard.LedgerLockTimeout as exc:
+        print(f'台账被占用，已停止：{exc}', file=sys.stderr)
+        return 3
     except (OSError, ValueError, ImportError, RuntimeError) as exc:
         print(f'投递失败：{exc}', file=sys.stderr)
         return 1

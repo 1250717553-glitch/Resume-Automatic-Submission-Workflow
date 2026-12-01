@@ -89,9 +89,22 @@ def test_click_without_readback_is_unverified(monkeypatch):
             pass
     monkeypatch.setattr(apply, '_captcha', lambda page: None)
     monkeypatch.setattr(apply, '_applied', lambda page: False)
-    monkeypatch.setattr(apply, '_find', lambda *args, **kw: (None, ''))
+    monkeypatch.setattr(apply, '_find', lambda page, name, timeout=0.3: (object(), 'x') if name == 'apply_button' else (None, ''))
     monkeypatch.setattr(apply, '_click', lambda page, name: name == 'apply_button')
     assert apply._deliver_one(Page(), {'link': 'x'}, {'can_chat': False})[0] == 'unverified'
+
+
+def test_no_visible_entry_is_planned_without_clicks(monkeypatch):
+    calls = []
+    class Page:
+        def get(self, link):
+            pass
+    monkeypatch.setattr(apply, '_captcha', lambda page: None)
+    monkeypatch.setattr(apply, '_applied', lambda page: False)
+    monkeypatch.setattr(apply, '_find', lambda *args, **kw: (None, ''))
+    monkeypatch.setattr(apply, '_click', lambda page, name: calls.append(name) or True)
+    status, note = apply._deliver_one(Page(), {'link': 'x'}, {})
+    assert status == 'planned' and not calls
 
 
 def test_click_exception_is_not_reported_as_success(monkeypatch):
@@ -100,6 +113,7 @@ def test_click_exception_is_not_reported_as_success(monkeypatch):
             pass
     monkeypatch.setattr(apply, '_captcha', lambda page: None)
     monkeypatch.setattr(apply, '_applied', lambda page: False)
+    monkeypatch.setattr(apply, '_find', lambda page, name, timeout=0.3: (object(), 'x') if name == 'apply_button' else (None, ''))
     def fail_click(*args):
         raise RuntimeError('connection lost after click')
     monkeypatch.setattr(apply, '_click', fail_click)
@@ -114,7 +128,7 @@ def test_unknown_chat_capability_still_checks_button(monkeypatch):
             pass
     monkeypatch.setattr(apply, '_captcha', lambda page: None)
     monkeypatch.setattr(apply, '_applied', lambda page: False)
-    monkeypatch.setattr(apply, '_find', lambda *args, **kw: (None, ''))
-    monkeypatch.setattr(apply, '_click', lambda page, name: calls.append(name) or False)
-    assert apply._deliver_one(Page(), {'link': 'x'}, {'can_chat': None})[0] == 'failed'
+    monkeypatch.setattr(apply, '_find', lambda page, name, timeout=0.3: (object(), 'x') if name == 'chat_button' else (None, ''))
+    monkeypatch.setattr(apply, '_click', lambda page, name: calls.append(name) or True)
+    assert apply._deliver_one(Page(), {'link': 'x'}, {'can_chat': None})[0] == 'unverified'
     assert 'chat_button' in calls
