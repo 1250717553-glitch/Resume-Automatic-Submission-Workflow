@@ -129,8 +129,12 @@ def resolve(stage=None, config_path=None, env=None, warnings_out=None, **overrid
     env = os.environ if env is None else env
     data = {}
     if config_path is None:
-        data.update(load_config(user_config_path()))
-        data.update(load_config(CONFIG_PATH))
+        env_path = (env.get('ZHAOPIN_LLM_CONFIG') or '').strip()
+        if env_path:
+            data.update(load_config(env_path))
+        else:
+            data.update(load_config(user_config_path()))
+            data.update(load_config(CONFIG_PATH))
     else:
         data.update(load_config(config_path))
     stages = data.get('stages', {})

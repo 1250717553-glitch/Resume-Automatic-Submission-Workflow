@@ -239,3 +239,10 @@ python scripts/deliver/apply.py <run_dir> [--yes] [--only 1,3-5 | --company 公�
 - **反造假核查**：`verify_no_fabrication.py` 支持 `--material PATH`（可多次，相对运行目录）、`--deliver-cell N`、`--no-text`、`--json`；只核落盘文件，缺件 `ok=false`；显式文件模式不要求候选池存在。
 - **DeepSeek**：`detect_provider` 识别 url/model 含 deepseek；默认 `https://api.deepseek.com/v1` + `deepseek-chat`，key 读 `DEEPSEEK_API_KEY`（也接受 `ZHAOPIN_LLM_API_KEY`）。
 - **parse 原子性**：先完成结构化与校验，再原子写 `state/resume_text.txt` 与 `profile.json`。
+
+### 15.9 智联真实投递流程（2026-12 联机验证）
+
+- 详情页「立即投递」会弹「请选择要投递的简历」：默认选中**在线简历**，点「投递简历」即完成申请；若岗位已投递过，会直接弹「已向对方发送简历和招呼语」的成功框。
+- 成功框里的「继续沟通」会跳到 `i.zhaopin.com/im`，`apply.py` 随后自动把该岗位的定制招呼语填入 `.im-sender__input`、点 `.im-sender__send-btn`，并用 `.im-message__bubble--me` 回读确认。
+- `apply.py` 复用 `state/crawl_params.json` 里的 `user_data_dir`（与抓取同一登录态）；换了抓取 profile 就要同步改这里，否则会以未登录身份启动。
+- 弹窗按钮是 `<a>` 且文案为「投递简历」，与详情页「立即投递」不同；两者不可混用（测试 `test_submit_button_differs_from_apply_button` 守住）。

@@ -123,7 +123,8 @@ def load_latest_jobs() -> tuple[list[dict], str]:
     优先用 scripts/zhilian/data_loader.load_job_data（T2 产出）；不可用时退回标准库
     CSV 读取，两套保持相同的去重语义。
     """
-    files = sorted(glob.glob(os.path.join(job_data_dir(), '*.csv')))
+    # 按修改时间取最新，不能按文件名字典序（e2e_sample.csv 会压过本轮抓取）
+    files = sorted(glob.glob(os.path.join(job_data_dir(), '*.csv')), key=os.path.getmtime)
     if not files:
         return [], ''
     latest = files[-1]

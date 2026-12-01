@@ -7,10 +7,18 @@ from __future__ import annotations
 from zhilian import selectors
 
 
+def _locator(candidate: str) -> str:
+    """把 selectors 里的 `css:`/`xpath:` 前缀转成 DrissionPage 认得的定位符。"""
+    kind, expr = selectors.split_selector(candidate)
+    if kind == 'text':
+        return f'text={expr}'
+    return f'{kind}:{expr}'
+
+
 def _has(page, group) -> bool:
     for candidate in group:
         try:
-            if page.ele(selectors.split_selector(candidate), timeout=0.2):
+            if page.ele(_locator(candidate), timeout=0.2):
                 return True
         except Exception:
             continue

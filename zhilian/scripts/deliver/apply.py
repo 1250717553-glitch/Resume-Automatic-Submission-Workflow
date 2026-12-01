@@ -184,7 +184,10 @@ def _message_count(page, greeting):
     # 仅检查消息气泡，不在全页 HTML 查输入框的草稿，避免误报发送成功。
     found = 0
     for candidate in _group('sent_message'):
-        bubbles = page.eles(_locator(candidate), timeout=0.3)
+        try:
+            bubbles = page.eles(_locator(candidate), timeout=0.3)
+        except Exception:
+            continue
         count = sum(1 for bubble in bubbles if greeting in str(bubble.text))
         found = max(found, count)
     return found
@@ -208,11 +211,79 @@ def _upload_image(page, item, note):
     return note + '；图片已交给上传控件，附件接收未验证'
 
 
+def _wait_applied(page, seconds=6.0):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        _captcha(page)
+        if _find(page, 'success_toast', timeout=0.3)[0] or _applied(page):
+            return True
+        time.sleep(0.4)
+    return False
+
+
+def _send_greeting(page, item):
+    """A 投递成功后走「继续沟通」把定制招呼语发出去；返回 (ok, note)。"""
+    greeting = (item.get('greeting') or '').strip()
+    if not greeting:
+        return False, '无招呼语'
+    browser = page.browser
+    target = page
+    editor = page.ele('css:.im-sender__input', timeout=1)
+    if not editor and not _click(page, 'chat_continue'):
+        return False, '没有「继续沟通」入口'
+    if not editor:
+        # 「继续沟通」会跳到 i.zhaopin.com/im（同标签或新标签）。原页面可能被关闭，
+        # 所以一律用浏览器级 latest_tab 取最新页面，再等 URL 变成 /im。
+        deadline = time.monotonic() + 15
+        retried = False
+        while time.monotonic() < deadline:
+            try:
+                target = browser.latest_tab
+                editor = target.ele('css:.im-sender__input', timeout=1)
+                if editor:
+                    break
+            except Exception:
+                editor = None
+            # 成功弹窗刚出现时第一次点击可能落在遮罩上，3 秒后重点一次。
+            if not retried and time.monotonic() > deadline - 12:
+                retried = True
+                try:
+                    _click(page, 'chat_continue')
+                except Exception:
+                    pass
+            time.sleep(0.8)
+    if not editor:
+        return False, '未找到聊天输入框'
+    try:
+        bubbles = lambda: sum(1 for b in target.eles('css:.im-message__bubble--me', timeout=0.4)
+                              if greeting in str(b.text))
+    except Exception:
+        bubbles = lambda: 0
+    before = bubbles() if callable(bubbles) else 0
+    editor.input(greeting, clear=True)
+    time.sleep(0.4)
+    try:
+        target.ele('css:.im-sender__send-btn', timeout=2).click()
+    except Exception:
+        if not _click(target, 'chat_send'):
+            return False, '未找到发送按钮'
+    for _ in range(8):
+        time.sleep(0.6)
+        _captcha(target)
+        try:
+            if bubbles() > before:
+                return True, '定制招呼语已发送并回读'
+        except Exception:
+            continue
+    return False, '已点击发送但未回读到气泡'
+
+
 def _deliver_one(page, item, job):
     page.get(item['link'])
     _captcha(page)
     if _applied(page):
-        return 'applied', '页面原已投递，已核实并补记台账'
+        ok, note = _send_greeting(page, item)
+        return ('sent' if ok else 'applied'), '页面原已投递，已核实并补记台账' + ('；' + note if ok else '')
     path = _open_path(page)
     if not path:
         return 'planned', 'A/B 均无可见入口，未点击任何按钮'
@@ -220,14 +291,22 @@ def _deliver_one(page, item, job):
         try:
             if not _click(page, 'apply_button'):
                 return 'unverified', 'A 按钮点击前消失，未执行任何申请'
-            _click(page, 'online_resume')
-            note = 'A 路径已提交'
-            if item.get('image'):
-                note = _upload_image(page, item, note)
-            _click(page, 'submit_button')
-            if _applied(page):
-                return 'applied', 'verified：A 路径已申请/已投递回读通过' + note
-            return 'unverified', 'A 路径已点击但未回读到已投递状态，需人工核对' + note
+            time.sleep(1.2)
+            # 智联真实弹窗：选择在线简历 → 点「投递简历」。
+            online, _ = _find(page, 'online_resume', timeout=1.5)
+            if online and 'is-active' not in (online.attr('class') or ''):
+                online.click()
+                time.sleep(0.3)
+            clicked = _click(page, 'submit_button')
+            if not clicked and not _wait_applied(page, 3):
+                return 'unverified', '未找到弹窗「投递简历」按钮，未确认已投递'
+            if not _wait_applied(page, 8):
+                return 'unverified', 'A 路径已提交但未回读成功提示，需人工核对'
+            time.sleep(1.5)  # 等成功弹窗动画结束，再点「继续沟通」，否则会点到遮罩上
+            ok, note = _send_greeting(page, item)
+            if ok:
+                return 'sent', 'verified：A 路径投递成功（在线简历）；' + note
+            return 'applied', 'verified：A 路径投递成功（在线简历）；' + note
         except CaptchaStop:
             raise
         except Exception as exc:
@@ -250,10 +329,7 @@ def _deliver_one(page, item, job):
             for _ in range(3):
                 _captcha(page)
                 if _message_count(page, item['greeting']) > before:
-                    note = 'verified：B 路径新消息气泡回读通过'
-                    if item['image']:
-                        note = _upload_image(page, item, note)
-                    return 'sent', note
+                    return 'sent', 'verified：B 路径新消息气泡回读通过'
                 time.sleep(0.5)
         return ('unverified' if acted else 'failed'), ('已点击发送但无气泡回读，需人工核对' if acted else '未找到发送按钮')
     except CaptchaStop:
@@ -279,15 +355,28 @@ def _parse_indexes(spec, total):
 
 def _execute(plan, jobs, run_dir, headless):
     # 惰性导入严格放在 --yes 分支；帮助和演练不会加载 DrissionPage。
-    from DrissionPage import ChromiumPage, ChromiumOptions
+    from zhilian.auth import open_browser
     from zhilian.login_state import detect_login_state
-    options = ChromiumOptions()
-    options.set_user_data_path(str(Path(RUNS_DIR) / 'chrome_user_data'))
-    if headless:
-        options.headless()
-    page = ChromiumPage(options)
+    # 复用抓取阶段配置的登录态目录（与 crawl_params.json 的 user_data_dir 保持一致），
+    # 否则新 profile 必然是未登录状态，真实投递一律被拦。
+    user_data_dir = Path(RUNS_DIR) / 'chrome_user_data'
+    params_path = Path(run_dir) / 'state' / 'crawl_params.json'
+    try:
+        params = json.loads(params_path.read_text(encoding='utf-8'))
+        if params.get('user_data_dir'):
+            user_data_dir = Path(params['user_data_dir'])
+    except (OSError, ValueError):
+        pass
+    page = open_browser(str(user_data_dir), headless=headless)
     results = []
     halted = False
+    # 先落到智联首页并等加载，否则登录态未渲染时会被误判为 unknown。
+    page.get('https://www.zhaopin.com/')
+    try:
+        page.wait.load_start()
+    except Exception:
+        pass
+    time.sleep(2)
     state = detect_login_state(page)
     if state in ('captcha', 'need_login', 'unknown'):
         reason = {'captcha': '验证码拦截', 'need_login': '登录态失效',
