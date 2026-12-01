@@ -42,7 +42,7 @@ python scripts/pipeline.py [简历文件] [选项]
 | `--resume-mode ai\|skip` | 定制简历生成方式 |
 | `--city 杭州,上海` | 覆盖推断城市（逗号分隔） |
 | `--keywords "Python后端,Golang"` | 覆盖推断关键词 |
-| `--count N` | 每关键词抓取上限 |
+| `--count N` | 每个关键词和城市组合实际写入的岗位上限 |
 | `--name 张三` | 渲染时姓名（默认取 profile） |
 | `--model / --base-url / --api-key` | 临时覆盖 LLM 配置 |
 | `--headless / --no-headless` | 爬虫是否隐藏浏览器窗口（默认 headless） |

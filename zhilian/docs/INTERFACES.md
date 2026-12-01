@@ -70,7 +70,7 @@ def sent_ledger_path() -> str               # .state/sent_ledger.json
 }
 ```
 
-缺失字段用空串、空数组或 0。`experience_years` 为浮点年数。`experience_years_known` 是可选布尔值，标明年限是否有依据。旧档案可以继续使用，也可从原简历重新解析获得该标记。
+缺失字段用空串、空数组或 0。`experience_years` 为浮点年数。`experience_years_known` 是可选布尔值，标明年限是否有依据。旧档案未标记的零年沿用「未提供」的语义。重新解析可保留原简历中能够明确确认的零年。
 
 ## 3. `crawl_params.json`（infer_params.py 产出）
 

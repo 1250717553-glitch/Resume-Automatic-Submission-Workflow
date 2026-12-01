@@ -1,6 +1,7 @@
 import builtins
 import json
 from pathlib import Path
+import re
 import sys
 from types import SimpleNamespace
 
@@ -137,6 +138,22 @@ def test_apply_button_can_lead_directly_to_success_toast(monkeypatch):
     assert clicks == ['apply_button']
 
 
+def test_job_text_does_not_confirm_submission():
+    class Page:
+        def __init__(self, text):
+            self.text = text
+
+        def ele(self, locator, timeout):
+            contains = re.search(r"contains\(text\(\),'([^']+)'\)", locator)
+            if (contains and contains[1] in self.text) or locator == f'text={self.text}':
+                return SimpleNamespace(text=self.text)
+            return None
+
+    assert not apply._application_confirmed(Page('投递成功后两个工作日内联系。'))
+    assert not apply._application_confirmed(Page('已投递同岗位的求职者请勿重复投递。'))
+    assert apply._application_confirmed(Page('已向对方发送简历和招呼语'))
+
+
 def test_click_exception_is_not_reported_as_success(monkeypatch):
     monkeypatch.setattr(apply, '_open_checked_job', lambda page, link: None)
     class Page:
@@ -204,6 +221,34 @@ def test_follow_up_sends_only_in_the_new_zhilian_im_tab(monkeypatch):
     status, _ = apply._follow_up(page, {'greeting': '熟悉接口测试。'}, '已确认投递')
     assert status == 'sent'
     assert typed == sent == ['熟悉接口测试。']
+
+
+@pytest.mark.parametrize('new_tab', [False, True])
+def test_follow_up_halts_on_security_redirect_before_im(monkeypatch, new_tab):
+    challenge_url = 'https://i.zhaopin.com/security-check'
+    browser = SimpleNamespace(tab_ids=['job'])
+    challenge = SimpleNamespace(url=challenge_url)
+    page = SimpleNamespace(url=jobs()[0]['link'], tab_id='job', browser=browser,
+                           get_tab=lambda tab_id: challenge)
+
+    def click(target, name):
+        assert target is page and name == 'chat_continue'
+        if new_tab:
+            browser.tab_ids.append('challenge')
+        else:
+            page.url = challenge_url
+        return True
+
+    monkeypatch.setattr(apply, '_click', click)
+    monkeypatch.setattr(apply, '_captcha', lambda page: None)
+    monkeypatch.setattr(apply, 'detect_login_state',
+                        lambda target: 'captcha' if target.url == challenge_url else 'logged_in')
+    clock = iter((0, 0, 20))
+    monkeypatch.setattr(apply.time, 'monotonic', lambda: next(clock))
+    monkeypatch.setattr(apply.time, 'sleep', lambda seconds: None)
+
+    with pytest.raises(apply.FollowUpBlocked, match='已确认投递'):
+        apply._follow_up(page, {'greeting': '熟悉接口测试。'}, '已确认投递')
 
 
 def test_true_send_requires_job_binding_for_legacy_greeting(run):

@@ -313,7 +313,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--resume-mode", choices=["ai", "skip"], default=None)
     ap.add_argument("--city", default=None, help="覆盖推断出的城市，多个用逗号分隔")
     ap.add_argument("--keywords", default=None, help="覆盖推断出的关键词，多个用逗号分隔")
-    ap.add_argument("--count", type=int, default=None, help="每个关键词抓取数量上限")
+    ap.add_argument("--count", type=int, default=None, help="每个关键词和城市组合的采集上限")
     ap.add_argument("--name", default=None, help="渲染时使用的姓名（默认取 profile）")
     ap.add_argument("--model", default=None)
     ap.add_argument("--stage-model", dest="stage_model", action="append", default=[],

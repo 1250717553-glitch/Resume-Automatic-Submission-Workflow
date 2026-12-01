@@ -122,7 +122,8 @@ def test_experience_gap_3_years_cannot_apply():
 
 
 def test_explicit_zero_experience_uses_platform_gate_if_jd_is_unknown():
-    result = score_job(GOOD_JOB, dict(PROFILE, experience_years=0), _requirements(exp_years=None))
+    profile = dict(PROFILE, experience_years=0, experience_years_known=True)
+    result = score_job(GOOD_JOB, profile, _requirements(exp_years=None))
     assert result['category'] == 'cannot_apply'
 
 
@@ -131,6 +132,11 @@ def test_missing_profile_experience_does_not_count_as_zero_years():
     result = score_job(GOOD_JOB, profile, _requirements(exp_years=None))
     assert '简历未填工作年限，无法确认经验' in result['gaps']
     assert result['category'] != 'cannot_apply'
+
+
+def test_legacy_zero_profile_defaults_to_unknown_experience():
+    result = score_job(GOOD_JOB, dict(PROFILE, experience_years=0), _requirements(exp_years=None))
+    assert '简历未填工作年限，无法确认经验' in result['gaps']
 
 
 def test_experience_met_exactly():

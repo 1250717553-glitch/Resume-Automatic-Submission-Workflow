@@ -158,6 +158,7 @@ _COUNTY_TO_CITY = {
 def _norm_area(text: str) -> str:
     """移除行政区后缀，保留县市原有的粒度。"""
     name = str(text or '').strip()
+    name = re.sub(r'^.+?(?:省|自治区)(?=.)', '', name)
     for suffix in ('特别行政区', '自治区', '地区', '省', '市', '县', '区'):
         if name.endswith(suffix):
             name = name[:-len(suffix)]
@@ -167,7 +168,7 @@ def _norm_area(text: str) -> str:
 def _location_factor(job: dict, profile: dict) -> tuple[float, str]:
     """地点匹配因子与理由。期望城市缺失时视为可接受（无法判断不误杀）。"""
     preference = str((profile or {}).get('expected_city') or '')
-    expected_areas = [area for item in re.split(r'[,，、]', preference) if (area := _norm_area(item))]
+    expected_areas = [area for item in re.split(r'[,，、/／]', preference) if (area := _norm_area(item))]
     city = _norm_area(job.get('city') or '')
     district = _norm_area(job.get('district') or '')
     if not expected_areas or not (city or district):
@@ -260,10 +261,8 @@ def score_job(job: dict, profile: dict, requirements: Optional[dict] = None) -> 
         jd_exp = None
     if jd_exp is None:
         jd_exp = parse_exp_years(job.get('experience'))
-    raw_user_exp = profile.get('experience_years')
-    if profile.get('experience_years_known') is False:
-        raw_user_exp = None
-    user_exp = float(raw_user_exp or 0)
+    user_exp = float(profile.get('experience_years') or 0)
+    experience_known = profile.get('experience_years_known', user_exp > 0)
     exp_gap: Optional[float]   # None = 无法判断
     exp_fully_met = False
     if jd_exp is None:
@@ -276,7 +275,7 @@ def score_job(job: dict, profile: dict, requirements: Optional[dict] = None) -> 
         exp_gap = 0.0
         exp_fully_met = True
         reasons.append('经验不限/应届可投')
-    elif raw_user_exp is None or raw_user_exp == '':
+    elif not experience_known:
         experience_score = round(W_EXPERIENCE * 0.4)
         exp_gap = None
         reasons.append(f'要求经验{jd_exp:g}年(简历未填年限)')

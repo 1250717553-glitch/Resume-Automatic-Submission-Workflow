@@ -37,10 +37,11 @@
 
 | 优先级 | 复现问题 | 修复位置与方案 | 回归用例 |
 | --- | --- | --- | --- |
-| P1 | 点击「立即投递」后直接出现成功提示，旧分支继续找简历选择器并误报未确认。 | `_application_confirmed()` 统一读成功提示和已投递标记，在打开入口后和提交后复用。[apply.py](../scripts/deliver/apply.py#L213) | `test_apply_button_can_lead_directly_to_success_toast` |
+| P1 | 点击「立即投递」后直接出现成功提示时会误报未确认，岗位正文提到「投递成功」时则可能误报成功。 | `_application_confirmed()` 读取精确的回执文案和已投递标记，在打开入口后和提交后复用。[apply.py](../scripts/deliver/apply.py#L213) | `test_apply_button_can_lead_directly_to_success_toast`、`test_job_text_does_not_confirm_submission` |
+| P1 | 「继续沟通」跳转到安全验证页时，未进入 IM 输入框，批次可能继续处理下一岗位。 | 在来源页及本次新开的智联页确认登录与安全状态。受阻时保留已确认的申请，停止批次。[apply.py](../scripts/deliver/apply.py#L255) | `test_follow_up_halts_on_security_redirect_before_im`、`test_follow_up_block_keeps_application_result_and_halts_batch` |
 | P1 | 相邻两页各 5 条，第 2 页 4 条重复，原逻辑跳过第 2 页的唯一新岗位。 | `crawl()` 仅在本页标识全部属于上一页时结束当前组合。[crawler.py](../scripts/zhilian/crawler.py#L92) | `test_overlapping_page_still_collects_new_jobs` |
-| P1 | JD 的项目预算被当成薪资，或年薪、日薪后缀被丢弃。 | `parse_salary()` 按金额相邻的标签和周期换算，JD 优先识别明确薪资上下文。[requirements.py](../scripts/matcher/requirements.py#L136) | `test_extract_salary_uses_pay_context_and_period` |
-| P1 | 经验小数、否定应届、未知工作年限和「专业不限」导致规则误判。 | `extract_requirements()` 区分经验列表标记、明确学历和未知值。新档案保存可选的工作年限确认标记供评分使用。[requirements.py](../scripts/matcher/requirements.py#L307) · [parse_resume.py](../scripts/stages/parse_resume.py#L124) · [scoring.py](../scripts/matcher/scoring.py#L204) | `test_parse_exp_years`、`test_unknown_platform_degree_falls_back_only_to_jd_degree`、`test_missing_profile_experience_does_not_count_as_zero_years` |
-| P2 | 期望昆山时会命中苏州其他县市，多个城市或「全国」期望无法正确评分。 | `_location_factor()` 保留县市粒度，按地级市、省级映射和城市列表匹配。[scoring.py](../scripts/matcher/scoring.py#L167) | `test_county_preference_does_not_match_other_counties_in_same_city`、`test_multiple_and_nationwide_location_preferences` |
+| P1 | JD 的项目预算或补贴被当成薪资，或年薪、日薪后缀被丢弃。 | `parse_salary()` 按金额相邻的标签和周期换算，优先识别工资标签并排除补贴及预算上下文。[requirements.py](../scripts/matcher/requirements.py#L156) | `test_extract_salary_uses_pay_context_and_period` |
+| P1 | 经验小数、否定应届、未知工作年限和「专业不限」导致规则误判。 | `extract_requirements()` 区分经验列表标记、明确学历和未知值。新档案保存工作年限确认标记，老档案未标记的零年仍按未知处理。[requirements.py](../scripts/matcher/requirements.py#L315) · [parse_resume.py](../scripts/stages/parse_resume.py#L124) · [scoring.py](../scripts/matcher/scoring.py#L205) | `test_parse_exp_years`、`test_unknown_platform_degree_falls_back_only_to_jd_degree`、`test_legacy_zero_profile_defaults_to_unknown_experience` |
+| P2 | 期望昆山时会命中苏州其他县市，多个城市或「全国」期望无法正确评分。 | `_location_factor()` 保留县市粒度，按地级市、省级映射和城市列表匹配，支持省市连写及斜线分隔。[scoring.py](../scripts/matcher/scoring.py#L168) | `test_county_preference_does_not_match_other_counties_in_same_city`、`test_location_accepts_legacy_composite_preferences` |
 
-另用 `test_follow_up_block_keeps_application_result_and_halts_batch` 验证已确认申请遇到后续安全验证时，台账保留 `applied`、停止后续岗位、批次退出 4。本次复核使用离线页面和模拟响应。
+本次复核使用离线页面和模拟响应。

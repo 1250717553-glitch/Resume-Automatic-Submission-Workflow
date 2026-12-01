@@ -57,7 +57,9 @@ def test_parse_degree_level_unrecognized_uses_default():
     ('5年以上', 5.0),
     ('经验不限', 0.0),
     ('不接受应届，要求3年以上相关经验', 3.0),
+    ('不可接受应届，要求3年经验', 3.0),
     ('应届', 0.0),
+    ('应届毕业生', 0.0),
     ('1年以内', 0.0),
     ('', None),
     ('面议', None),
@@ -127,6 +129,8 @@ def test_extract_requirements_negotiable_salary():
     ('工资450-500元/天', (10, 11)),
     ('项目预算50万元，月薪12-15K', (12, 15)),
     ('设备采购预算50万元。', (0, 0)),
+    ('餐补30元/天，月薪12-15K', (12, 15)),
+    ('工资面议，每月交通补贴1000元/月', (0, 0)),
 ])
 def test_extract_salary_uses_pay_context_and_period(text, expected):
     result = extract_requirements(text)
@@ -137,6 +141,12 @@ def test_unknown_platform_degree_falls_back_only_to_jd_degree():
     result = extract_requirements('学历要求本科，专业不限。', job={'degree': '未注明'})
     assert result['degree_level'] == 4
     assert result['raw']['degree_unlimited'] is False
+
+
+def test_explicitly_unrestricted_platform_degree_beats_jd_preference():
+    result = extract_requirements('本科优先。', job={'degree': '无学历要求'})
+    assert result['degree_level'] == 0
+    assert result['raw']['degree_unlimited'] is True
 
 
 def test_extract_requirements_degree_unlimited():

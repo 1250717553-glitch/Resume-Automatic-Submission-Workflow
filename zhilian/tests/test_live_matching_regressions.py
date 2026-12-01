@@ -85,3 +85,8 @@ def test_multiple_and_nationwide_location_preferences():
     assert _location_factor(job, {'expected_city': '南京、苏州'})[0] == 1.0
     assert _location_factor(job, {'expected_city': '南京，杭州'})[0] == 0.0
     assert _location_factor(job, {'expected_city': '全国'})[0] == 1.0
+
+
+@pytest.mark.parametrize('preference', ['江苏省苏州市', '南京/苏州'])
+def test_location_accepts_legacy_composite_preferences(preference):
+    assert _location_factor({'city': '苏州'}, {'expected_city': preference})[0] == 1.0

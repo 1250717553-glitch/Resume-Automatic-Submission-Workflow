@@ -34,7 +34,8 @@ _DEGREE_LEVELS = [
 def _degree_is_unlimited(text: str) -> bool:
     # 整段 JD 中的「专业不限」和「性别不限」与学历无关。
     return text in ('不限', '无要求', '不要求') or bool(re.search(
-        r'学历(?:要求)?\s*[：:]?\s*(?:不限|无要求|不要求)|(?:不限|不要求)\s*学历',
+        r'学历(?:要求)?\s*[：:]?\s*(?:不限|无要求|不要求)|'
+        r'(?:不限|不要求)\s*学历|无\s*学历(?:要求|限制)',
         text,
     ))
 
@@ -67,9 +68,9 @@ def parse_degree_level(text: Any, default: int = 0) -> int:
 # 无年限门槛的经验文案（命中即视为"经验不限"，gap=0）。
 _EXP_UNLIMITED = re.compile(
     r'经验\s*(?:不限|无要求)|不限\s*经验|无需(?:工作)?经验|'
-    r'(?:可接受|欢迎)应届|(?<![\d.])1\s*年(?:以内|以下)'
+    r'(?<!不)(?:可接受|欢迎)应届|(?<![不可])接受应届|(?<![\d.])1\s*年(?:以内|以下)'
 )
-_EXP_UNLIMITED_EXACT = ('不限', '应届', '应届生', '在校', '在校生', '无经验')
+_EXP_UNLIMITED_EXACT = ('不限', '应届', '应届生', '应届毕业生', '在校', '在校生', '无经验')
 
 
 def parse_exp_years(text: Any) -> Optional[float]:
@@ -131,6 +132,25 @@ _SALARY_RE = re.compile(
     rf'(?:[ \t]*[-~～–—至][ \t]*(?P<second>{_SALARY_NUMBER})(?:[ \t]*(?P<second_unit>{_SALARY_UNIT}))?)?'
     r'(?:[ \t]*(?:[/／]|每)[ \t]*(?P<period>小时|月|年|日|天|时))?'
 )
+_NON_PAY_CONTEXT = re.compile(r'补贴|补助|补偿|餐补|饭补|预算|采购|产值')
+_CLAUSE_BREAK = re.compile(r'[,，;；。\n]')
+
+
+def _salary_match(text: str, *, from_jd: bool) -> re.Match[str] | None:
+    period_match = fallback = None
+    for candidate in _SALARY_RE.finditer(text):
+        if candidate['label']:
+            return candidate
+        if from_jd and _NON_PAY_CONTEXT.search(_CLAUSE_BREAK.split(text[:candidate.start()])[-1]):
+            continue
+        if candidate['period'] and period_match is None:
+            period_match = candidate
+        units = (candidate['first_unit'], candidate['second_unit'])
+        whole_field = candidate.span() == (0, len(text))
+        eligible = ('k' in units or (whole_field and any(units))) if from_jd else (whole_field or any(units))
+        if fallback is None and eligible:
+            fallback = candidate
+    return period_match or fallback
 
 
 def parse_salary(text: Any, *, from_jd: bool = False) -> tuple[int, int]:
@@ -142,19 +162,7 @@ def parse_salary(text: Any, *, from_jd: bool = False) -> tuple[int, int]:
     """
     s = str(text or '').strip().lower().replace('ｋ', 'k')
     s = re.sub(r'[·•․,，、\s]*\d+\s*薪', '', s)
-    match = None
-    for candidate in _SALARY_RE.finditer(s):
-        units = (candidate['first_unit'], candidate['second_unit'])
-        if candidate['label'] or candidate['period']:
-            match = candidate
-            break
-        whole_field = candidate.span() == (0, len(s))
-        if from_jd:
-            eligible = 'k' in units or (whole_field and any(units))
-        else:
-            eligible = whole_field or any(units)
-        if match is None and eligible:
-            match = candidate
+    match = _salary_match(s, from_jd=from_jd)
     if match is None:
         return 0, 0
 
@@ -164,10 +172,10 @@ def parse_salary(text: Any, *, from_jd: bool = False) -> tuple[int, int]:
     second = first
     if match['second']:
         second = float(match['second']) * _SALARY_UNITS[second_unit or first_unit] * factor
-    low, high = round(min(first, second)), round(max(first, second))
-    if high <= 0 or high > 1000:   # 越界基本是单位判断错了，按解析失败处理
+    highest = max(first, second)
+    if not 0.5 < highest <= 1000.5:
         return 0, 0
-    return max(low, 1), high
+    return max(round(min(first, second)), 1), round(highest)
 
 
 # ---------------------------------------------------------------------------

@@ -252,6 +252,16 @@ def _is_im_page(page):
     return url.scheme == 'https' and url.netloc.lower() == 'i.zhaopin.com' and url.path.rstrip('/') == '/im'
 
 
+def _chat_login_state(page):
+    state = detect_login_state(page)
+    if state == 'captcha':
+        _captcha(page)
+        state = detect_login_state(page)
+    if state in ('captcha', 'need_login'):
+        raise CaptchaStop(f'智联沟通遇到安全验证或登录失效：{state}')
+    return state
+
+
 def _wait_for_im(page, prior_tabs):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
@@ -260,13 +270,17 @@ def _wait_for_im(page, prior_tabs):
             if tab_id != page.tab_id and tab_id in prior_tabs:
                 continue
             target = page if tab_id == page.tab_id else page.get_tab(tab_id)
+            url = urlsplit(str(target.url or ''))
+            host = url.hostname or ''
+            if url.scheme != 'https' or (host != 'zhaopin.com' and not host.endswith('.zhaopin.com')):
+                continue
+            _chat_login_state(target)
             if _is_im_page(target):
                 candidates.append(target)
         if len(candidates) > 1:
             return None, None
         if candidates:
             target = candidates[0]
-            _captcha(target)
             editor = target.ele('css:.im-sender__input', timeout=1)
             if editor and editor.states.is_displayed:
                 return target, editor
@@ -281,11 +295,12 @@ def _send_greeting(page, item):
         return False, '无招呼语'
     prior_tabs = set(page.browser.tab_ids)
     if not _click(page, 'chat_continue'):
+        _chat_login_state(page)
         return False, '没有「继续沟通」入口'
     target, editor = _wait_for_im(page, prior_tabs)
     if not editor:
         return False, '无法确认本次打开的智联聊天窗口'
-    if detect_login_state(target) != 'logged_in':
+    if _chat_login_state(target) != 'logged_in':
         raise CaptchaStop('无法确认聊天窗口的登录状态')
     if _message_count(target, greeting) > 0:
         return True, '已读到相同招呼语，无需重发'
@@ -296,7 +311,7 @@ def _send_greeting(page, item):
         return False, '聊天页面变化或未找到发送按钮'
     for _ in range(8):
         time.sleep(0.6)
-        _captcha(target)
+        _chat_login_state(target)
         if _is_im_page(target) and _message_count(target, greeting):
             return True, '定制招呼语已发送并回读'
     return False, '已点击发送但未回读到气泡'

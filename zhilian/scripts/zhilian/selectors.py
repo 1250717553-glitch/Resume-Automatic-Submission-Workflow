@@ -395,15 +395,16 @@ DETAIL: dict[str, tuple[str, ...]] = {
     ),
     # 成功弹窗（比「已投递」标记更及时）
     "success_toast": (
-        "xpath://*[contains(text(),'已向对方发送简历和打招呼语')]",
-        "xpath://*[contains(text(),'已向对方发送简历和招呼语')]",
-        "xpath://*[contains(text(),'投递成功')]",
+        "已向对方发送简历和打招呼语",
+        "已向对方发送简历和招呼语",
+        "投递成功",
     ),
     # 已投递标志（避免重复投递）
     "applied_flag": (
-        "xpath://*[contains(text(),'已投递')]",
-        "xpath://*[contains(text(),'已申请')]",
-        "css:.applied",
+        "已投递",
+        "已申请",
+        "css:button.applied",
+        "css:a.applied",
     ),
     "link": (
         "css:link[rel='canonical']",
@@ -495,7 +496,7 @@ DELIVERY: dict[str, tuple[str, ...]] = {
         "xpath://*[contains(text(),'请完成验证')]",
         "xpath://*[contains(text(),'拖动滑块')]",
         "xpath://*[contains(text(),'Security Verification')]",
-        "xpath://*[contains(text(),'验证码')]",
+        "验证码",
     ),
     # 文件上传入口（IM 发图片附件 / 投递弹窗传简历附件）
     "file_input": (
