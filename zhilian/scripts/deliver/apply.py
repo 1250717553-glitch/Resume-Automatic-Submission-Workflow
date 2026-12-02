@@ -19,6 +19,7 @@ from zhilian import selectors
 from zhilian.parsers import extract_job_id, safe_job_link
 from zhilian.login_state import detect_login_state
 from utils.log import write_json
+from utils.run_log import RunLog
 from deliver.material_index import (file_digest, image_matches, material_digest, marker_digest,
                                     marker_matches, resolve_material)
 
@@ -38,11 +39,14 @@ def _job_folders(run_dir, index, job=None):
 
 
 def _greeting(run_dir, index, job=None, *, require_identity=False):
-    if require_identity:
-        resolve_material(run_dir, job, 'greeting', index=index, require_identity=True)
+    path = (resolve_material(run_dir, job, 'greeting', index=index, require_identity=require_identity)
+            if job is not None else None)
+    if require_identity and path is None:
+        return ''
     for folder in _job_folders(run_dir, index, job):
-        if require_identity and (not marker_matches(folder, job) or marker_digest(folder) != material_digest(run_dir, job, index=index)):
-            continue
+        if job is not None and (require_identity or path or (folder / 'job_id.txt').exists()):
+            if not marker_matches(folder, job) or marker_digest(folder) != material_digest(run_dir, job, index=index):
+                continue
         md = folder / '岗位信息+招呼语.md'
         if md.is_file():
             text = md.read_text(encoding='utf-8')
@@ -50,7 +54,6 @@ def _greeting(run_dir, index, job=None, *, require_identity=False):
             if match and match.group(1).strip() not in ('', '（未生成）'):
                 return match.group(1).strip()
     if job is not None:
-        path = resolve_material(run_dir, job, 'greeting', index=index, require_identity=require_identity)
         return path.read_text(encoding='utf-8').strip() if path else ''
     root = Path(materials_dir(run_dir))
     matches = sorted(p for p in root.iterdir() if p.name.startswith(f'greeting_{index}_') and p.suffix == '.txt') if root.exists() else []
@@ -77,8 +80,56 @@ def _job_links(job: dict) -> list[str]:
     return links
 
 
+def _plan_job(run_dir, job, index, person, want_image, shared_image, shared_greeting, require_identity):
+    rows = []
+    greeting = (str(shared_greeting).strip() if shared_greeting is not None
+                else _greeting(run_dir, index, job, require_identity=require_identity))
+    digest = material_digest(run_dir, job, index=index)
+    links = _job_links(job)
+    skip_base, reasons_base = False, []
+    if not links:
+        skip_base = True
+        reasons_base.append('无 link 或链接不是智联岗位详情页')
+    if not greeting:
+        skip_base = True
+        reasons_base.append('缺招呼语，请生成材料或指定 --greeting')
+    image = ''
+    if want_image:
+        candidates = ([Path(shared_image).expanduser().resolve()] if shared_image
+                      else [p for folder in _job_folders(run_dir, index, job) for p in sorted(folder.glob('*.png'))])
+        if not shared_image and person:
+            candidates.sort(key=lambda p: not p.name.startswith(str(person) + '-'))
+        image = next((str(p.resolve()) for p in candidates if p.is_file() and p.stat().st_size), '')
+        if require_identity and image:
+            from PIL import Image
+            if not shared_image:
+                source = resolve_material(run_dir, job, 'resume', index=index, require_identity=True)
+                if not image_matches(Path(image), job, source):
+                    raise ValueError(f'#{index} 图片缺少有效的岗位或简历绑定；请重新渲染或用 --image 指定已核对图片')
+            with Image.open(image, formats=['PNG', 'JPEG']) as attachment:
+                attachment.verify()
+        if not image:
+            reasons_base.append('未找到简历图，将不带图片投递（不跳过）')
+    for link in links or ['']:
+        skip, reasons = skip_base, list(reasons_base)
+        duplicate = False
+        if link:
+            duplicate, reason = apply_guard.should_skip(link, job.get('company') or '', job.get('title') or '')
+            if duplicate:
+                skip = True
+                reasons.append(reason)
+        rows.append({'index': index, 'company': str(job.get('company') or ''),
+                     'title': str(job.get('title') or ''), 'link': link, 'greeting': greeting,
+                     'image': image, 'skip': skip, 'history_only': duplicate and not skip_base, 'skip_reason': '；'.join(reasons),
+                     'salary': str(job.get('salary') or ''), 'score': job.get('score'),
+                     'digest': digest, 'shared_greeting': shared_greeting is not None,
+                     'attachment_status': 'not_sent' if image else 'not_requested',
+                     'image_digest': file_digest(Path(image)) if image else ''})
+    return rows
+
+
 def build_plan(run_dir, jobs, indexes, person, want_image, shared_image=None, shared_greeting=None,
-               sort_by: str = 'index', *, require_identity=False) -> list[dict]:
+               sort_by: str = 'index', *, require_identity=False, material_errors=None) -> list[dict]:
     if sort_by not in ('index', 'score'):
         raise ValueError('sort_by 只能是 index 或 score')
     if any(not 1 <= index <= len(jobs) for index in indexes):
@@ -87,48 +138,14 @@ def build_plan(run_dir, jobs, indexes, person, want_image, shared_image=None, sh
     ordered = sorted(indexes, key=lambda i: -int(jobs[i - 1].get('score') or 0) if sort_by == 'score' else i)
     for index in ordered:
         job = jobs[index - 1]
-        greeting = (str(shared_greeting).strip() if shared_greeting is not None
-                    else _greeting(run_dir, index, job, require_identity=require_identity))
-        digest = material_digest(run_dir, job, index=index)
-        links = _job_links(job)
-        skip_base, reasons_base = False, []
-        if not links:
-            skip_base = True
-            reasons_base.append('无 link 或链接不是智联岗位详情页')
-        if not greeting:
-            skip_base = True
-            reasons_base.append('缺招呼语，请生成材料或指定 --greeting')
-        image = ''
-        if want_image:
-            candidates = ([Path(shared_image).expanduser().resolve()] if shared_image
-                          else [p for folder in _job_folders(run_dir, index, job) for p in sorted(folder.glob('*.png'))])
-            if not shared_image and person:
-                candidates.sort(key=lambda p: not p.name.startswith(str(person) + '-'))
-            image = next((str(p.resolve()) for p in candidates if p.is_file() and p.stat().st_size), '')
-            if require_identity and image:
-                from PIL import Image
-                if not shared_image:
-                    source = resolve_material(run_dir, job, 'resume', index=index, require_identity=True)
-                    if not image_matches(Path(image), job, source):
-                        raise ValueError(f'#{index} 图片缺少有效的岗位或简历绑定；请重新渲染或用 --image 指定已核对图片')
-                with Image.open(image, formats=['PNG', 'JPEG']) as attachment:
-                    attachment.verify()
-            if not image:
-                reasons_base.append('未找到简历图，将不带图片投递（不跳过）')
-        for link in links or ['']:
-            skip, reasons = skip_base, list(reasons_base)
-            if link:
-                duplicate, reason = apply_guard.should_skip(link, job.get('company') or '', job.get('title') or '')
-                if duplicate:
-                    skip = True
-                    reasons.append(reason)
-            plan.append({'index': index, 'company': str(job.get('company') or ''),
-                         'title': str(job.get('title') or ''), 'link': link, 'greeting': greeting,
-                         'image': image, 'skip': skip, 'skip_reason': '；'.join(reasons),
-                         'salary': str(job.get('salary') or ''), 'score': job.get('score'),
-                         'digest': digest, 'shared_greeting': shared_greeting is not None,
-                         'attachment_status': 'not_sent' if image else 'not_requested',
-                         'image_digest': file_digest(Path(image)) if image else ''})
+        try:
+            rows = _plan_job(run_dir, job, index, person, want_image, shared_image, shared_greeting, require_identity)
+        except (ValueError, OSError, SyntaxError) as exc:
+            if material_errors is None:
+                raise
+            material_errors[index] = str(exc)
+        else:
+            plan.extend(rows)
     return plan
 
 
@@ -138,13 +155,15 @@ def _group(name):
     return delivery.get(name) or delivery.get(aliases.get(name, '')) or selectors.DETAIL.get(name) or selectors.LOGIN.get(name) or selectors.LOGIN.get(aliases.get(name, '')) or selectors.DETAIL.get(aliases.get(name, '')) or ()
 
 
-def print_plan(plan):
+def print_plan(plan, *, show_selectors=True):
     print('序号 | 公司 | 岗位 | 岗位链接 | 薪资 | 分数 | 招呼语前15字 | 图片 | 状态/跳过原因')
     for item in plan:
         preview = ' '.join(item['greeting'].split())[:15]
         print(f'#{item["index"]} | {item["company"]} | {item["title"]} | {item["link"]} | {item["salary"] or "面议"} | '
               f'{item["score"] if item["score"] is not None else "-"} | {preview} | {item["image"] or "无"} | '
               f'{"跳过" if item["skip"] else "待投"} {item["skip_reason"]}')
+    if not show_selectors:
+        return
     print('拟执行元素（来自 zhilian.selectors）：')
     for name in ('apply_button', 'online_resume', 'submit_button', 'chat_continue', 'chat_button', 'chat_input', 'send_button', 'applied_flag', 'sent_message', 'captcha_flag'):
         print(f'  {name}: {_group(name) or "未配置，不能执行该步"}')
@@ -499,7 +518,11 @@ def _execute(plan, jobs, run_dir, headless, *, candidate_digest):
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description='智联投递：不带 --yes 只打印计划')
     parser.add_argument('run_dir')
-    parser.add_argument('--yes', action='store_true', help='显式确认执行真实投递')
+    mode = parser.add_mutually_exclusive_group()
+    parser.set_defaults(action='preview')
+    mode.add_argument('--yes', dest='action', action='store_const', const='delivery', help='显式确认执行真实投递')
+    mode.add_argument('--check', dest='action', action='store_const', const='preflight',
+                      help='使用实际投递的材料校验逐岗检查，打印结果并退出')
     choose = parser.add_mutually_exclusive_group()
     choose.add_argument('--only', help='序号，如 1,3-5')
     choose.add_argument('--company', help='公司名，支持逗号分隔及子串匹配')
@@ -510,13 +533,21 @@ def main(argv=None) -> int:
     parser.add_argument('--sort', choices=('index', 'score'), default='index',
                         help='计划顺序：默认按序号，score=按匹配分从高到低')
     args = parser.parse_args(argv)
+    root = Path(args.run_dir).resolve()
+    if not root.is_dir():
+        print('投递失败：运行目录不存在', file=sys.stderr)
+        return 1
+    log = RunLog(root, 'apply')
+    return log.run(log.step, args.action, _apply, args, root)
+
+
+def _apply(args, root) -> int:
     if args.image:
         shared = Path(args.image).expanduser()
         if not shared.is_file() or shared.stat().st_size <= 0:
             print(f'--image 不是可用图片或大小为 0：{shared}', file=sys.stderr)
             return 2
     try:
-        root = Path(args.run_dir).resolve()
         candidates = Path(qualified_jobs_path(root)).read_bytes()
         candidate_digest = hashlib.sha256(candidates).hexdigest()
         jobs = json.loads(candidates.decode('utf-8'))
@@ -533,15 +564,21 @@ def main(argv=None) -> int:
             indexes = sorted(selected)
         profile_file = Path(profile_path(root))
         profile = json.loads(profile_file.read_text(encoding='utf-8')) if profile_file.exists() else {}
+        if not isinstance(profile, dict):
+            raise ValueError('profile.json 必须是简历对象')
+        checking = args.action == 'preflight'
+        material_errors = {} if checking else None
         plan = build_plan(root, jobs, indexes, profile.get('name', ''), not args.no_image, args.image, args.greeting,
-                          sort_by=args.sort, require_identity=args.yes)
+                          sort_by=args.sort, require_identity=args.action != 'preview', material_errors=material_errors)
         resume = Path(resume_text_path(root))
         evidence = resume.read_text(encoding='utf-8') if resume.exists() else ''
         facts = json.dumps(profile, ensure_ascii=False)
         for item in plan:
             if item['skip']:
                 continue
-            ok, errors, warnings = apply_guard.validate_greeting(item['greeting'], evidence, facts, jobs[item['index'] - 1].get('detail_jd', ''))
+            job = jobs[item['index'] - 1]
+            ok, errors, warnings = apply_guard.validate_greeting(item['greeting'], evidence, facts,
+                                                               job.get('detail_jd', ''), job=job)
             if not ok:
                 suggestion = apply_guard.fix_greeting(item['greeting'])
                 item['skip'] = True
@@ -549,13 +586,22 @@ def main(argv=None) -> int:
                 print(f'#{item["index"]} 清理建议（需人工确认后保存）：{suggestion}')
             for warning in warnings:
                 print(f'#{item["index"]} 提醒：{warning}')
-        print_plan(plan)
-        if not args.yes:
+        print_plan(plan, show_selectors=not checking)
+        if args.action == 'preview':
             print('演练完成：未执行任何投递操作。')
             return 0
-        if sum(not item['skip'] for item in plan) > MAX_APPLICATIONS:
+        ready = sum(not item['skip'] for item in plan)
+        if ready > MAX_APPLICATIONS:
             raise ValueError(f'单次投递上限 {MAX_APPLICATIONS}，请用 --only 或 --company 缩小范围')
-        if not any(not item['skip'] for item in plan):
+        if checking:
+            for index, reason in material_errors.items():
+                print(f'#{index} {jobs[index - 1].get("title", "")} 材料检查失败：{reason}')
+            history = sum(item['history_only'] for item in plan)
+            blocked = len(plan) - ready - history
+            print(f'本地预检：可执行 {ready} 条，台账跳过 {history} 条，其他阻塞 {blocked} 条，'
+                  f'材料错误 {len(material_errors)} 个岗位。')
+            return int(not ready or bool(material_errors) or blocked > 0)
+        if not ready:
             print(f'汇总：成功 verified=0 / 跳过={len(plan)} / 失败=0 / 未确认 unverified=0')
             return 0
         return _execute(plan, jobs, root, args.headless, candidate_digest=candidate_digest)
@@ -565,7 +611,7 @@ def main(argv=None) -> int:
     except apply_guard.LedgerLockTimeout as exc:
         print(f'台账被占用，已停止：{exc}', file=sys.stderr)
         return 3
-    except (OSError, ValueError, ImportError, RuntimeError) as exc:
+    except (OSError, ValueError, SyntaxError, ImportError, RuntimeError) as exc:
         print(f'投递失败：{exc}', file=sys.stderr)
         return 1
 

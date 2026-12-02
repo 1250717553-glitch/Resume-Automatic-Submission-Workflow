@@ -205,11 +205,12 @@ python scripts/verify/verify_image.py <deliver_dir> [--all]
 ## 13. `scripts/deliver/apply.py` — 投递（人工确认）
 
 ```
-python scripts/deliver/apply.py <run_dir> [--yes] [--only 1,3-5 | --company 公司]
+python scripts/deliver/apply.py <run_dir> [--check | --yes] [--only 1,3-5 | --company 公司]
         [--image path] [--greeting text] [--no-image] [--headless]
 ```
 
-- **不带 `--yes`**：只打印计划（序号/公司/岗位/招呼语前 15 字/图片路径/跳过原因），绝不启动浏览器，退出 0。
+- 默认预览列出岗位、招呼语前 15 字、图片和跳过原因。
+- `--check` 逐岗核对链接、招呼语、简历和岗位版本，检查计划内图片并读取投递台账。它在本地运行，报告可执行与跳过的条数及需修复的岗位。至少一条可执行且其余条目均已登记时退出 0。材料错误、其他阻塞、超出单批上限或没有可执行条目时返回非零。登录状态和站内送达结果需要在实际投递时核实。
 - **带 `--yes`**：核对岗位、登录和当前材料，持锁登记后执行申请或 IM。申请已确认但招呼语仍待核对时记为 `applied`，退出 3。
 - `--image` 指定供人工核对的图片，`--no-image` 从计划移除图片。当前投递支持站内简历和文字招呼语。计划包含图片且已完成站内动作时，图片记为 `not_sent`，退出 3，便于继续处理附件。
 - 去重：`.state/sent_ledger.json` 按岗位详情标识和公司、职位进行查重，检查和登记共用同一把锁。

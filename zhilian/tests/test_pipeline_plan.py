@@ -176,3 +176,15 @@ def test_explicit_zero_limits_are_forwarded(tmp_path):
     for stage, flag in [('infer', '--count'), ('crawl', '--count'), ('match', '--top')]:
         cmd = pipeline.build_stage_cmd(stage, args, str(tmp_path))
         assert cmd[cmd.index(flag) + 1] == '0'
+
+
+def test_resume_argument_is_checked_before_resuming_latest(tmp_path, monkeypatch, capsys):
+    run = tmp_path / 'first'
+    (run / 'state').mkdir(parents=True)
+    (run / 'state/resume_text.txt').write_text('第一份简历', encoding='utf-8')
+    second = tmp_path / 'second.md'
+    second.write_text('第二份简历', encoding='utf-8')
+    monkeypatch.setattr(pipeline, 'get_latest_run_dir', lambda: str(run))
+    monkeypatch.setattr(pipeline, 'run_cmd', lambda *a, **k: pytest.fail('简历不一致时不得执行'))
+    assert pipeline.main([str(second), '--from', 'materials']) == 1
+    assert '简历与运行目录绑定的原文不一致' in capsys.readouterr().err

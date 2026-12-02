@@ -129,3 +129,12 @@ def test_two_workers_cannot_reserve_job_aliases(ledger):
         claims = list(workers.map(lambda url: guard.record_pending(url, '示例', '开发', '合成内容'), paths))
     assert sum(claim is not None for claim in claims) == 1
     assert len(guard.load_ledger(strict=True)['entries']) == 1
+
+
+def test_only_the_verified_job_reference_is_excluded_from_resume_claims():
+    job = {'company': '360科技', 'title': '3D建模实习生'}
+    opening = '关注到360科技的3D建模实习生岗位，'
+    assert guard.validate_greeting(opening + '我做过模型制作。', job=job)[0]
+    assert not guard.validate_greeting(opening + '我制作了360个模型。', job=job)[0]
+    assert not guard.validate_greeting(opening + '我可实习。', job=job)[0]
+    assert not guard.validate_greeting(opening.replace('360', '123') + '做过模型制作。', job=job)[0]

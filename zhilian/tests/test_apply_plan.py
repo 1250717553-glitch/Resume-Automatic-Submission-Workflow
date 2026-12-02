@@ -290,3 +290,41 @@ def test_legacy_folder_is_not_read_as_confirmed_material(run):
     (folder / '岗位信息+招呼语.md').write_text('## 招呼语\n旧岗位专用内容', encoding='utf-8')
     plan = apply.build_plan(run, jobs(), [1], '', False, require_identity=True)
     assert plan[0]['skip'] and not plan[0]['greeting']
+
+
+def test_preflight_collects_material_errors_and_never_delivers(run, monkeypatch, capsys):
+    from deliver.material_index import mark_generated_file, material_revision, resume_revision
+    from utils.log import write_json
+    from utils.check_run import main as check_log
+
+    data = jobs()
+    write_json(run / 'state/qualified_jobs.json', data)
+    write_json(run / 'state/profile.json', {'skills': ['SQL']})
+    for index, job in enumerate(data, 1):
+        greeting = run / f'materials/greeting_{index}_测试.txt'
+        greeting.write_text('负责销售分析和报表整理。', encoding='utf-8')
+        mark_generated_file(greeting, job)
+    monkeypatch.setattr(apply, '_execute', lambda *a, **k: pytest.fail('预检不能执行投递'))
+    args = [str(run), '--check', '--no-image']
+    assert apply.main(args) == 1
+    output = capsys.readouterr().out
+    assert '#1 后端开发' in output and '#2 测试开发' in output and '材料错误 2 个岗位' in output
+    for index, job in enumerate(data, 1):
+        mark_generated_file(run / f'materials/greeting_{index}_测试.txt', job,
+                            input_revision=material_revision(job, resume_revision(run)))
+    assert apply.main(args) == 0
+    assert '可执行 2 条' in capsys.readouterr().out
+    assert not Path(paths.sent_ledger_path()).exists()
+    assert check_log(['--run-dir', str(run)]) == 0
+    assert json.loads(capsys.readouterr().out)['invocations'][0]['steps'][0]['stage'] == 'preflight'
+    apply_guard.record_sent(data[0]['link'], data[0]['company'], data[0]['title'], '')
+    assert apply.main(args) == 0
+    assert '可执行 1 条，台账跳过 1 条' in capsys.readouterr().out
+    assert apply.main([*args, '--only', '1']) == 1
+    assert len(apply_guard.load_ledger()['entries']) == 1
+
+
+def test_preflight_cannot_be_combined_with_live_delivery(run):
+    with pytest.raises(SystemExit) as error:
+        apply.main([str(run), '--check', '--yes'])
+    assert error.value.code == 2

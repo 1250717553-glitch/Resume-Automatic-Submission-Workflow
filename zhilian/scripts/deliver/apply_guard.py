@@ -11,6 +11,7 @@ from contextlib import contextmanager
 import uuid
 
 import paths
+from deliver.greeting_text import candidate_text
 from zhilian.parsers import normalize_link, safe_job_link
 
 # 保留源守卫的词表及阈值，并补全平台无关的禁用表达。
@@ -255,8 +256,11 @@ def _number_tokens(value):
 NUMBER_UNIT_RE = re.compile(r'\d+(?:\.\d+)?\s*%?')
 
 
-def validate_greeting(greeting, resume_text='', facts_text='', jd_text='') -> tuple[bool, list, list]:
+def validate_greeting(greeting, resume_text='', facts_text='', jd_text='', *, job=None) -> tuple[bool, list, list]:
     text = str(greeting or '').strip()
+    length = len(text)
+    if job:
+        text = candidate_text(text, job).strip()
     errors, warnings = [], []
     if not text:
         return False, ['招呼语为空'], []
@@ -286,10 +290,10 @@ def validate_greeting(greeting, resume_text='', facts_text='', jd_text='') -> tu
     for number in sorted(set(_number_tokens(text))):
         if number not in evidence:
             errors.append(f'数字「{number}」简历中无出处')
-    if len(text) > LONG_WARNING_LENGTH:
-        warnings.append(f'字数 {len(text)} > {LONG_WARNING_LENGTH}')
-    if len(text) < SHORT_WARNING_LENGTH:
-        warnings.append(f'字数 {len(text)} 偏短')
+    if length > LONG_WARNING_LENGTH:
+        warnings.append(f'字数 {length} > {LONG_WARNING_LENGTH}')
+    if length < SHORT_WARNING_LENGTH:
+        warnings.append(f'字数 {length} 偏短')
     return not errors, errors, warnings
 
 
