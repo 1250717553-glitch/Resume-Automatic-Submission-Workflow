@@ -198,7 +198,7 @@ def main(argv=None) -> int
 ```
 
 `build_plan` 每项：`{"index", "company", "title", "link", "greeting", "image", "skip", "skip_reason"}`。
-`apply.main` 不带 `--yes` 只打印计划，返回 0。
+`apply.main` 默认预览成功返回 0。`--check` 运行投递前的本地严格校验并记录 `preflight` 日志，检查结果由退出码返回。`--check` 和 `--yes` 互斥。
 
 ## 15. pipeline 阶段名（T7）
 

@@ -11,7 +11,7 @@ STEPS = {
     'pipeline': frozenset(('check_resume', 'llm_check', 'parse', 'infer', 'crawl', 'match', 'deep', 'merge',
                            'materials', 'verify', 'render', 'publish_latest', 'write_application_md',
                            'build_qualified_pool')),
-    'apply': frozenset(('preview', 'delivery')),
+    'apply': frozenset(('preview', 'preflight', 'delivery')),
 }
 
 

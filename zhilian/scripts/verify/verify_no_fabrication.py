@@ -16,7 +16,8 @@ import unicodedata
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from paths import resume_text_path, intermediate_dir, deliver_dir
-from stages.gen_materials import load_jobs, parse_only, spaced
+from stages.gen_materials import load_jobs, parse_only
+from deliver.greeting_text import candidate_text
 from stages.parse_resume import write_json
 from deliver.material_index import MaterialMismatch, resolve_material
 from deliver.write_application_md import job_directory
@@ -160,13 +161,7 @@ def main(argv=None):
                     continue
                 text = greeting[1]
             if index and label in ('greeting', 'application'):
-                job = jobs[index - 1]
-                company, title = spaced(job.get('company')), spaced(job.get('title'))
-                target = f'{company} 的 {title}' if company and title else company or title
-                # 开头明确引用已知公司与岗位时，名称里的词不属于求职者的个人经历。
-                if target:
-                    opening = r'\s*'.join(re.escape(part) for part in f'关注到 {target} 岗位'.split())
-                    text = re.sub(r'^\s*' + opening + r'\s*[,，]', '', text, count=1, flags=re.I)
+                text = candidate_text(text, jobs[index - 1])
             report['checked'] += 1
             for term in terms(text):
                 word = normalize(term)

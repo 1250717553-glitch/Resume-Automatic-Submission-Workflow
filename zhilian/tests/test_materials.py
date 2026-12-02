@@ -179,3 +179,23 @@ def test_default_greeting_prefers_relevant_experience_and_verifies_opening(tmp_p
     greeting = apply._greeting(tmp_path, 1, job)
     assert 'Example 公司' in greeting and 'Tableau 制作销售报表' in greeting and 'Python' not in greeting
     assert verify_no_fabrication.main([str(tmp_path), '--pre-render', '--skip-resume']) == 0
+
+
+def test_interrupted_markdown_update_cannot_rebind_old_greeting(tmp_path, monkeypatch):
+    setup_run(tmp_path)
+    job = module.load_jobs(tmp_path)[0]
+    args = [str(tmp_path), '--only', '1']
+    assert module.main([*args, '--greeting-mode', 'default', '--resume-mode', 'skip']) == 0
+    assert write_application_md.main(args) == 0
+    marker = write_application_md.job_directory(tmp_path, 1, job) / 'job_id.txt'
+    previous = marker.read_bytes()
+    greeting = next((tmp_path / 'materials').glob('greeting_1_*.txt'))
+    greeting.write_text('负责订单系统维护。', encoding='utf-8')
+
+    def fail_write(*args):
+        raise OSError('模拟写入中断')
+
+    monkeypatch.setattr(write_application_md, 'write_text', fail_write)
+    assert write_application_md.main(args) == 1
+    assert marker.read_bytes() == previous
+    assert apply._greeting(tmp_path, 1, job, require_identity=True) == '负责订单系统维护。'

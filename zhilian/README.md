@@ -125,11 +125,14 @@ python scripts/stages/run_matcher.py --mode quick --profile runs/demo/state/prof
 
 ```bash
 python scripts/deliver/apply.py runs/2026-12-01_13-00-00           # 只看计划，绝不启动浏览器
+python scripts/deliver/apply.py runs/2026-12-01_13-00-00 --check   # 本地检查材料、岗位链接与投递台账
 python scripts/deliver/apply.py runs/2026-12-01_13-00-00 --yes     # 真正投递
 python scripts/deliver/apply.py runs/2026-12-01_13-00-00 --yes --only 1,3-5
 ```
 
 在线简历申请有成功提示后，程序才会从「继续沟通」进入会话发送定制文字。若后续出现验证码或登录异常，已确认的申请会保留在台账中，当前批次停止。
+
+`--check` 使用实际投递的本地校验规则，逐岗列出结果。可以配合 `--only` 或 `--company` 检查选中的岗位。如果有旧材料缺少简历版本，请在该简历的运行目录重新执行 `materials`，需要图片时再执行 `render`。预检结果也会出现在运行日志的 `preflight` 阶段。
 
 ### 两份简历投不同岗位
 
@@ -155,13 +158,15 @@ python scripts/stages/infer_params.py runs/analytics --offline
 
 `state/role_recommendations.json` 按相关性给出最多五个岗位方向及各自的检索词、简历证据。建议方向可用于搜索，具体在招岗位和投递条件仍通过 `crawl`、`match` 核对。已有 `profile.json` 时可用第二条命令离线重算。手动传入 `--keywords` 仍优先用于采集。
 
+简历线索不足且没有可用检索词时，`infer` 会清空本轮检索词，提示用 `--keywords` 指定目标岗位后重跑。
+
 ---
 
 ## 5. 关键安全设计
 
 | 设计 | 说明 |
 |---|---|
-| **永不自动投递** | `pipeline.py` 只打印投递命令；`apply.py` 不带 `--yes` 只打印计划并退出 0 |
+| **投递确认** | `apply.py` 默认预览，`--check` 做本地预检，`--yes` 执行投递 |
 | **投递台账** | `.state/sent_ledger.json` 按智联岗位标识及归一化公司、职位去重，浏览器动作前持锁登记 |
 | **招呼语守卫** | 拦截客套词、就业类型（实习/全职/出勤）、未在 JD 出现的学校专业、前 15 字身份标签、反问句、简历里没有出处的数字 |
 | **反造假校验** | `verify_no_fabrication` 把材料里出现的每个技术名词与简历原文比对，无出处即列为嫌疑并退出 1 |

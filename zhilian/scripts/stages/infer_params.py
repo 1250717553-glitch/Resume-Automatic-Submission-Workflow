@@ -119,9 +119,9 @@ def main(argv=None):
         role_source = 'llm' if roles else 'rules'
         if not roles:
             roles = rule_roles(profile, evidence)
-        keywords = inferred.get('keywords')
+        keywords = inferred.get('keywords') if evidence else []
         if not isinstance(keywords, list) or not any(isinstance(x, str) and x.strip() for x in keywords):
-            keywords = [role['keywords'][0] for role in roles[:3]] or profile['skills'][:3] or ['开发']
+            keywords = [role['keywords'][0] for role in roles[:3]] or profile['skills'][:3]
         cities = inferred.get('cities')
         if not isinstance(cities, list) or not cities:
             cities = split_values(profile.get('expected_city')) or ['全国']
@@ -151,6 +151,9 @@ def main(argv=None):
         write_json(role_recommendations_path(args.run_dir), {'source': role_source, 'roles': roles})
         print('已写 crawl_params.json；source=' + source)
         print('可检索岗位方向：' + ('、'.join(role['title'] for role in roles) or '简历中可用于推荐的证据不足'))
+        if not out['keywords']:
+            print('缺少岗位检索词。请补充简历经历或使用 --keywords 指定目标岗位后重跑 infer。', file=sys.stderr)
+            return 1
         return 0
     except Exception as exc:
         print(f'参数推断失败：{exc}', file=sys.stderr)

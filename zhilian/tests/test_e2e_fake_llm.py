@@ -137,9 +137,12 @@ def test_e2e_fake_llm(tmp_path):
         assert list((run / 'deliver').rglob('*.png'))
         preview = execute('deliver/apply.py', run, '--no-image')
         assert '演练完成' in preview.stdout
+        preflight = execute('deliver/apply.py', run, '--check')
+        assert '可执行 1 条' in preflight.stdout
         diagnostics = execute('utils/check_run.py', '--run-dir', run, '--all')
         invocations = json.loads(diagnostics.stdout)['invocations']
-        assert [record['status'] for record in invocations] == ['ok', 'ok', 'ok']
+        assert [record['status'] for record in invocations] == ['ok', 'ok', 'ok', 'ok']
+        assert invocations[-1]['steps'][0]['stage'] == 'preflight'
         assert [step['stage'] for step in invocations[1]['steps']] == [
             'llm_check', 'materials', 'write_application_md', 'verify', 'render',
         ]

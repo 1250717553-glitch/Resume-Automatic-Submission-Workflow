@@ -8,7 +8,7 @@
       "steps": [
         {
           "stage": "parse",
-          "duration_ms": 119,
+          "duration_ms": 107,
           "exit_code": 0
         },
         {
@@ -18,7 +18,7 @@
         },
         {
           "stage": "infer",
-          "duration_ms": 118,
+          "duration_ms": 107,
           "exit_code": 0
         }
       ]
@@ -30,27 +30,27 @@
       "steps": [
         {
           "stage": "llm_check",
-          "duration_ms": 227,
+          "duration_ms": 288,
           "exit_code": 0
         },
         {
           "stage": "materials",
-          "duration_ms": 124,
+          "duration_ms": 121,
           "exit_code": 0
         },
         {
           "stage": "write_application_md",
-          "duration_ms": 155,
+          "duration_ms": 110,
           "exit_code": 0
         },
         {
           "stage": "verify",
-          "duration_ms": 133,
+          "duration_ms": 155,
           "exit_code": 0
         },
         {
           "stage": "render",
-          "duration_ms": 246,
+          "duration_ms": 207,
           "exit_code": 0
         }
       ]
@@ -62,7 +62,19 @@
       "steps": [
         {
           "stage": "preview",
-          "duration_ms": 3,
+          "duration_ms": 5,
+          "exit_code": 0
+        }
+      ]
+    },
+    {
+      "entrypoint": "apply",
+      "status": "ok",
+      "exit_code": 0,
+      "steps": [
+        {
+          "stage": "preflight",
+          "duration_ms": 21,
           "exit_code": 0
         }
       ]

@@ -60,3 +60,15 @@ def test_offline_recommendations_reuse_titles_and_skills(tmp_path, monkeypatch):
     assert report['source'] == 'rules'
     assert [role['title'] for role in report['roles']] == ['报表专员', '数据分析']
     assert report['roles'][1]['evidence'] == ['SQL', 'Tableau']
+
+
+def test_missing_resume_evidence_requires_an_explicit_search_direction(tmp_path, monkeypatch):
+    setup_profile(tmp_path)
+    (tmp_path / 'state/profile.json').write_text('{"degree":"大专"}', encoding='utf-8')
+    monkeypatch.setattr(module, 'chat_json', lambda *a, **k: {'keywords': ['开发']})
+    assert module.main([str(tmp_path)]) == 1
+    params = tmp_path / 'state/crawl_params.json'
+    assert json.loads(params.read_text(encoding='utf-8'))['keywords'] == []
+    assert json.loads((tmp_path / 'state/role_recommendations.json').read_text(encoding='utf-8'))['roles'] == []
+    assert module.main([str(tmp_path), '--offline', '--keywords', '采购助理']) == 0
+    assert json.loads(params.read_text(encoding='utf-8'))['keywords'] == ['采购助理']

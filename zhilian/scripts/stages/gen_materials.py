@@ -9,6 +9,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from paths import profile_path, qualified_jobs_path, resume_text_path, materials_dir
 from llm.client import chat_json, map_concurrent
+from deliver.greeting_text import job_target, spaced
 from deliver.material_index import (job_metadata, mark_generated_file, material_is_current,
                                     material_revision, resume_revision)
 from matcher.requirements import _skill_in_text
@@ -66,11 +67,6 @@ def experience_facts(profile):
     return [part.strip() for fact in facts for part in re.split(r'[。；;\n]', fact) if part.strip()]
 
 
-def spaced(value):
-    value = re.sub(r'([\u4e00-\u9fff])([A-Za-z0-9])', r'\1 \2', str(value or ''))
-    return re.sub(r'([A-Za-z0-9])([\u4e00-\u9fff])', r'\1 \2', value).strip()
-
-
 def default_greeting(job, skills, facts):
     skills = list(dict.fromkeys(skill.strip() for skill in skills if skill.strip()))
     job_text = ' '.join(str(value) for value in job.values()).casefold()
@@ -85,9 +81,7 @@ def default_greeting(job, skills, facts):
 
     candidates = [fact for fact in map(spaced, facts) if len(fact) <= 55]
     fact = max(candidates, key=relevance, default='')
-    title = spaced(job.get('title'))
-    company = spaced(job.get('company'))
-    target = f'{company} 的 {title}' if company and title else company or title
+    target = job_target(job)
     opening = f'关注到 {target} 岗位，' if target and len(target) <= 40 else '关注到这个岗位，'
     evidence = f'我的相关经历包括{fact}。' if fact else '相关经历已整理在简历中。'
     chosen = [spaced(skill) for skill in (relevant or skills)[:3]]

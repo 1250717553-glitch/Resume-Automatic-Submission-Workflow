@@ -173,6 +173,8 @@ def resolve_material(run_dir, job: dict, kind: str, index: int | None = None, *,
         if not fresh:
             raise StaleMaterial(f'#{index} 的 {kind} 对应的简历或岗位已变更，请重新生成材料')
     elif len(matched) == 1:
+        if require_identity:
+            raise StaleMaterial(f'#{index} 的 {kind} 旧材料缺少简历版本，请重新生成材料')
         return matched[0][0]
     elif not require_identity and len(paths) == 1 and legacy:
         return legacy[0]
@@ -197,7 +199,7 @@ def material_digest(run_dir, job: dict, index: int | None = None) -> str:
     return hashlib.sha256('|'.join(parts).encode('utf-8')).hexdigest()
 
 
-def write_job_marker(run_dir, index: int, job: dict) -> Path:
+def write_job_marker(run_dir, index: int, job: dict, *, digest=None) -> Path:
     """在岗位投递目录写下身份标记与材料摘要，供投递端在动作前核对。"""
     from deliver.write_application_md import job_directory
     folder = Path(job_directory(run_dir, index, job))
@@ -205,7 +207,7 @@ def write_job_marker(run_dir, index: int, job: dict) -> Path:
     marker = folder / 'job_id.txt'
     write_text(marker, str(job.get('job_id') or '') + '\n' + _link(job.get('link')) + '\n'
                       + str(job.get('title') or '') + '\n' + str(job.get('company') or '') + '\n'
-                      + material_digest(run_dir, job, index=index) + '\n')
+                      + (digest or material_digest(run_dir, job, index=index)) + '\n')
     return marker
 
 
