@@ -47,6 +47,8 @@ def main(argv=None):
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--all', action='store_true')
     group.add_argument('--only')
+    parser.add_argument('--skip-greeting', action='store_true')
+    parser.add_argument('--skip-resume', action='store_true')
     args = parser.parse_args(argv)
     try:
         jobs = load_jobs(args.run_dir)
@@ -55,8 +57,8 @@ def main(argv=None):
             folder = job_directory(args.run_dir, index, job)
             folder.mkdir(parents=True, exist_ok=True)
             # 材料按岗位身份解析；序号只作为当前候选池里的展示顺序。
-            greeting = resolve_material(args.run_dir, job, 'greeting', index=index)
-            resume = resolve_material(args.run_dir, job, 'resume', index=index)
+            greeting = None if args.skip_greeting else resolve_material(args.run_dir, job, 'greeting', index=index)
+            resume = None if args.skip_resume else resolve_material(args.run_dir, job, 'resume', index=index)
             write_job_marker(args.run_dir, index, job)
             bundle = json.loads(resume.read_text(encoding='utf-8')) if resume else {}
             details = ['# 岗位信息', ''] + [f'- {label}：{job.get(key) or ""}' for label, key in [('公司', 'company'), ('岗位', 'title'), ('薪资', 'salary'), ('地点', 'city'), ('链接', 'link')]]

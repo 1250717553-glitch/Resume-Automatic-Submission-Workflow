@@ -11,7 +11,7 @@
 
 ```
 parse      简历(pdf/docx/md/txt) → state/profile.json
-infer      profile → state/crawl_params.json（关键词/城市/筛选条件）
+infer      profile → state/crawl_params.json + state/role_recommendations.json
 crawl      智联搜索 → job_data/<ts>.csv + state/crawl_summary.json（本轮快照）
 match      规则评分 → state/scored_jobs.json（tier1..tier4）
 deep       大模型逐岗语义分析 → intermediate/deep_results.json
@@ -26,8 +26,8 @@ apply      【不在流水线内】浏览器投递，必须手动 --yes
 
 ```
 runs/2026-12-01_13-00-00/
-├── state/          profile.json、crawl_params.json、scored_jobs.json、qualified_jobs.json、match_analysis.json …
-├── intermediate/   deep_candidates.json、deep_results.json、verify_report.json、llm_usage.jsonl
+├── state/          profile.json、crawl_params.json、role_recommendations.json、qualified_jobs.json …
+├── intermediate/   deep_candidates.json、deep_results.json、verify_report.json、llm_usage.jsonl、run_logs/
 ├── materials/      greeting_{i}_{company}.txt、resume_{i}_{company}.json
 └── deliver/        #{i}-{company}-{title}/ 岗位信息+招呼语.md、优化建议.md、优化简历.md、{name}-{title}.png
 ```
@@ -131,6 +131,30 @@ python scripts/deliver/apply.py runs/2026-12-01_13-00-00 --yes --only 1,3-5
 
 在线简历申请有成功提示后，程序才会从「继续沟通」进入会话发送定制文字。若后续出现验证码或登录异常，已确认的申请会保留在台账中，当前批次停止。
 
+### 两份简历投不同岗位
+
+在 `zhilian/` 下为每份简历指定自己的运行目录，分别设置方向，再按对应目录预览。
+
+```bash
+python scripts/pipeline.py 后端简历.pdf --run-dir runs/backend --to render --keywords "Python后端"
+python scripts/pipeline.py 数据简历.pdf --run-dir runs/analytics --to render --keywords "数据分析"
+python scripts/deliver/apply.py runs/backend --only 1,3
+python scripts/deliver/apply.py runs/analytics --only 2
+```
+
+每条招呼语同时参考本份简历、岗位 JD 和采集到的企业信息。使用 `--greeting-mode default --resume-mode skip` 可按岗位用本地规则选取经历、生成招呼语。切换简历或修改简历原文时，使用新的运行目录。续跑时可以再次传入简历路径核对，例：`python scripts/pipeline.py 数据简历.pdf --run-dir runs/analytics --from materials`。旧版运行目录可以继续使用。执行一次 `materials` 会为旧材料补上简历和岗位版本绑定。
+
+智联站内在线申请使用当前登录账号的在线简历。两份本地简历的招呼语和生成的简历长图分别保存在各自运行目录。要向 HR 发送对应长图，可在站内核对后手动发送。
+
+### 查看简历适合的岗位方向
+
+```bash
+python scripts/pipeline.py 数据简历.pdf --run-dir runs/analytics --to infer
+python scripts/stages/infer_params.py runs/analytics --offline
+```
+
+`state/role_recommendations.json` 按相关性给出最多五个岗位方向及各自的检索词、简历证据。建议方向可用于搜索，具体在招岗位和投递条件仍通过 `crawl`、`match` 核对。已有 `profile.json` 时可用第二条命令离线重算。手动传入 `--keywords` 仍优先用于采集。
+
 ---
 
 ## 5. 关键安全设计
@@ -156,6 +180,17 @@ python scripts/deliver/apply.py runs/2026-12-01_13-00-00 --yes --only 1,3-5
 | 出现验证码 | 采集停止并保存诊断现场。投递在交互终端可等待人工处理，仍无法确认状态时停止本批 |
 | 渲染出的图中文变成方块 | 安装微软雅黑/黑体，或改 `scripts/deliver/render.py` 里的字体候选列表 |
 | 某阶段产物不想覆盖 | 去掉 `--force`；`qualified_jobs.json` 默认已存在不覆盖 |
+
+### 本地日志检测与 Git 导出
+
+```bash
+python scripts/utils/check_run.py --run-dir runs/analytics
+python scripts/utils/check_run.py --run-dir runs/analytics --all --export diagnostics/my-run.json
+```
+
+流水线执行和投递入口在 `intermediate/run_logs/` 留下分阶段的退出码和耗时。默认检查两个入口各自的最新一次调用，`--all` 查看全部记录。检测退出码 0 表示检查到的调用都成功，1 表示存在失败、未结束或损坏的记录，2 表示找不到日志或无法完成检测。
+
+可以把 `--export` 生成的 JSON 单独提交到 Git。导出只包含入口、阶段、状态、耗时和退出码，原始简历、招呼语、浏览器会话、终端输出和模型凭据留在本地。仓库中的 [离线测试运行日志](diagnostics/offline-smoke.json) 来自模拟模型测试。
 
 ---
 

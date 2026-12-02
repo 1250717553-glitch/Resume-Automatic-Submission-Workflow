@@ -42,7 +42,8 @@ def test_e2e_fake_llm(tmp_path):
         'parse': PROFILE,
         'infer': {'keywords': ['Python 后端'], 'cities': [{'name': '杭州', 'code': '653'}],
                   'count_per_keyword': 20, 'match_mode': 'quick', 'top_n': 10,
-                  'min_count': 5, 'filters': {}, 'source': 'infer'},
+                  'min_count': 5, 'filters': {}, 'source': 'infer',
+                  'roles': [{'title': '后端开发工程师', 'keywords': ['Python 后端'], 'evidence_ids': [1, 2]}]},
         'greeting': {'greeting': GREETING},
         'resume': {'optimized_resume': PROFILE, 'suggestions': ['优先展示订单服务重构经历。']},
     }
@@ -115,6 +116,8 @@ def test_e2e_fake_llm(tmp_path):
         params = read_json('state/crawl_params.json')
         assert params['keywords'] == ['Python 后端'] and params['cities'][0]['code'] == '653'
         assert params['source'] == 'infer'
+        roles = read_json('state/role_recommendations.json')
+        assert roles['roles'][0]['evidence'] == ['后端开发工程师', 'Python']
         job = {'job_id': 'local-test', 'title': 'Python 后端工程师', 'company': '示例公司',
                'link': 'https://jobs.zhaopin.com/local-test.htm', 'city': '杭州', 'salary': '15-25K',
                'degree': '本科', 'experience': '3年', 'skills': 'Python|FastAPI|Redis',
@@ -132,6 +135,14 @@ def test_e2e_fake_llm(tmp_path):
         assert all(record['prompt_tokens'] == record['completion_tokens'] == 10 for record in records)
         assert read_json('intermediate/verify_report.json')['ok']
         assert list((run / 'deliver').rglob('*.png'))
+        preview = execute('deliver/apply.py', run, '--no-image')
+        assert '演练完成' in preview.stdout
+        diagnostics = execute('utils/check_run.py', '--run-dir', run, '--all')
+        invocations = json.loads(diagnostics.stdout)['invocations']
+        assert [record['status'] for record in invocations] == ['ok', 'ok', 'ok']
+        assert [step['stage'] for step in invocations[1]['steps']] == [
+            'llm_check', 'materials', 'write_application_md', 'verify', 'render',
+        ]
         assert sorted(requests_seen) == ['greeting', 'infer', 'parse', 'resume']
         assert not server_errors
     finally:

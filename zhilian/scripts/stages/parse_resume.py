@@ -8,8 +8,10 @@ import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from paths import PROJECT_ROOT, profile_path, profile_validation_path, resume_text_path
+from paths import (PROJECT_ROOT, create_run_dir, latest_pointer, profile_path,
+                   profile_validation_path, resume_text_path)
 from llm.client import chat_json
+from utils.log import write_json, write_text
 
 STRINGS = 'name gender phone email degree school major current_title expected_salary expected_city self_evaluation'.split()
 NESTED = {
@@ -44,20 +46,11 @@ def normalize_profile(data):
     return out
 
 
-def write_json(path, data):
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    # 同目录临时文件替换，失败时不留下半份 JSON。
-    temp = target.with_suffix(target.suffix + '.tmp')
-    temp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
-    temp.replace(target)
-
-
 def prompt_template(name, **values):
     text = (Path(PROJECT_ROOT) / 'scripts/prompts' / name).read_text(encoding='utf-8')
-    for key, value in values.items():
-        text = text.replace('{{' + key + '}}', value if isinstance(value, str) else json.dumps(value, ensure_ascii=False))
-    return text
+    encoded = {key: value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+               for key, value in values.items()}
+    return re.sub(r'\{\{(\w+)\}\}', lambda match: encoded.get(match[1], match[0]), text)
 
 
 def extract_text(path):
@@ -89,6 +82,23 @@ def extract_text(path):
             import chardet
             return raw.decode(chardet.detect(raw).get('encoding') or 'utf-8')
     raise ValueError('只支持 pdf/docx/md/txt 简历')
+
+
+def read_resume_source(path):
+    text = extract_text(path).replace('\r\n', '\n').replace('\r', '\n')
+    if not text.strip():
+        raise ValueError('简历文本为空，扫描件请先 OCR')
+    return text
+
+
+def check_resume_source(run_dir, text, *, allow_new=False):
+    original = Path(resume_text_path(run_dir))
+    if original.is_file():
+        if original.read_text(encoding='utf-8') == text:
+            return
+        raise ValueError('简历与运行目录绑定的原文不一致，请为这份简历指定独立的 --run-dir')
+    if not allow_new or Path(profile_path(run_dir)).exists():
+        raise ValueError('运行目录缺少简历原文，无法确认这份简历，请指定新的 --run-dir')
 
 
 def validate_profile(profile):
@@ -129,33 +139,38 @@ def main(argv=None):
     parser.add_argument('--force', action='store_true')
     args = parser.parse_args(argv)
     try:
-        if not args.output_dir:
-            import paths  # type: ignore
-            args.output_dir = str(paths.create_run_dir())
+        text = read_resume_source(args.resume_file)
+        new_run = not args.output_dir
+        if new_run:
+            args.output_dir = create_run_dir(publish=False)
             print(f'运行目录: {args.output_dir}')
-        if Path(profile_path(args.output_dir)).exists() and not args.force:
-            print('profile.json 已存在；使用 --force 才覆盖')
-            return 0
-        text = extract_text(args.resume_file)
-        if not text.strip():
-            raise ValueError('简历文本为空，扫描件请先 OCR')
-        # 先完成结构化与校验，再原子写入；解析失败时保留上一版原文与 profile，
-        # 不留下“新原文 + 旧档案”的半套状态。
-        # chat_json 内置 JSON 解析失败重问一次。
-        parsed = chat_json(prompt_template('resume_parse.st', resume_text=text),
-                           stage='parse', run_dir=args.output_dir, max_retries=1)
-        profile = normalize_profile(parsed)
-        profile['experience_years_known'] = profile['experience_years'] > 0 or (
-            parsed.get('experience_years_known') is True and parsed.get('experience_years') == 0
-        )
-        report = validate_profile(profile)
         path = Path(resume_text_path(args.output_dir))
         path.parent.mkdir(parents=True, exist_ok=True)
-        temp = path.with_suffix('.txt.tmp')
-        temp.write_text(text, encoding='utf-8')
-        temp.replace(path)
-        write_json(profile_validation_path(args.output_dir), report)
-        write_json(profile_path(args.output_dir), profile)
+        lock = path.parent / '.parse.lock'
+        try:
+            lock.touch(exist_ok=False)
+        except FileExistsError as exc:
+            raise ValueError('此运行目录正在解析简历（若上次异常退出，确认进程结束后可移除 state/.parse.lock）') from exc
+        try:
+            check_resume_source(args.output_dir, text, allow_new=True)
+            if Path(profile_path(args.output_dir)).exists() and not args.force:
+                print('profile.json 已存在；使用 --force 才覆盖')
+                return 0
+            parsed = chat_json(prompt_template('resume_parse.st', resume_text=text),
+                               stage='parse', run_dir=args.output_dir, max_retries=1)
+            profile = normalize_profile(parsed)
+            profile['experience_years_known'] = profile['experience_years'] > 0 or (
+                parsed.get('experience_years_known') is True and parsed.get('experience_years') == 0
+            )
+            report = validate_profile(profile)
+            if not path.exists():
+                write_text(path, text)
+            write_json(profile_validation_path(args.output_dir), report)
+            write_json(profile_path(args.output_dir), profile)
+        finally:
+            lock.unlink()
+        if new_run:
+            write_text(latest_pointer(), args.output_dir)
         print('已写 profile.json / profile_validation.json')
         return 0
     except Exception as exc:

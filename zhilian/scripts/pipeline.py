@@ -23,6 +23,7 @@ from pathlib import Path
 
 from paths import create_run_dir, crawl_params_path, get_latest_run_dir, latest_pointer
 from utils.log import write_json, write_text
+from utils.run_log import RunLog
 
 HERE = Path(__file__).resolve().parent            # scripts/
 PROJECT_ROOT = HERE.parent
@@ -238,6 +239,10 @@ def post_stage_cmd(stage: str, args: argparse.Namespace, run_dir: str | None) ->
         cmd = [PY, str(scripts / "deliver" / "write_application_md.py"), run_dir or ""]
         if args.only:
             cmd += ["--only", args.only]
+        if args.greeting_mode == "skip":
+            cmd.append("--skip-greeting")
+        if args.resume_mode == "skip":
+            cmd.append("--skip-resume")
         return cmd
     return None
 
@@ -285,6 +290,14 @@ def precheck_llm(args: argparse.Namespace, *, dry_run: bool, stages) -> int:
     return 0
 
 
+def check_pipeline_models(args, stages):
+    rc = precheck_llm(args, dry_run=args.dry_run, stages=stages)
+    if rc:
+        print("\n[预检失败] LLM 配置不完整。请设置 ZHAOPIN_LLM_API_KEY 或 ANTHROPIC_API_KEY / "
+              "OPENAI_API_KEY，或加 --api-key。流水线未进入任何业务阶段。", file=sys.stderr)
+    return 3 if rc else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="pipeline.py",
@@ -298,7 +311,7 @@ def build_parser() -> argparse.ArgumentParser:
   python scripts/pipeline.py --run-dir runs/xxx --from render --dry-run
 """,
     )
-    ap.add_argument("resume", nargs="?", help="简历文件（pdf/docx/md/txt），parse 阶段需要")
+    ap.add_argument("resume", nargs="?", help="简历文件（pdf/docx/md/txt），parse 阶段必填；续跑时可指定以核对原始简历")
     ap.add_argument("--run-dir", default=None, help="指定已有运行目录；省略则新建 runs/<ts>")
     ap.add_argument("--from", dest="start", default=None, help=f"起始阶段，默认 {STAGES[0]}")
     ap.add_argument("--to", dest="end", default=None, help="结束阶段（含），省略则只跑 from 一个阶段")
@@ -354,6 +367,8 @@ def main(argv: list[str] | None = None) -> int:
             raise StagePlanError("没有可执行阶段")
         if "parse" in plan and not args.resume:
             raise StagePlanError("parse 阶段需要简历文件路径")
+        if not args.dry_run and "parse" not in plan and not Path(run_dir).is_dir():
+            raise StagePlanError("运行目录不存在，请检查 --run-dir")
     except (StagePlanError, OSError, ValueError) as exc:
         print(f"[计划错误] {exc}", file=sys.stderr)
         return 3
@@ -364,22 +379,46 @@ def main(argv: list[str] | None = None) -> int:
     print(f"阶段计划: {' -> '.join(plan)}" + ("   [dry-run]" if args.dry_run else ""))
     print("=" * 72)
 
-    # LLM 预检：只要有 LLM 阶段就先检查配置
     llm_stages = stages_needing_llm(plan)
-    if llm_stages:
-        rc = precheck_llm(args, dry_run=args.dry_run, stages=llm_stages)
-        if rc != 0:
-            print("\n[预检失败] LLM 配置不完整。请设置 ZHAOPIN_LLM_API_KEY 或 ANTHROPIC_API_KEY / "
-                  "OPENAI_API_KEY，或加 --api-key。流水线未进入任何业务阶段。", file=sys.stderr)
-            return 3
-
-    new_run = not run_dir and not args.dry_run
-    if new_run:
-        try:
+    if args.dry_run:
+        return execute_pipeline(args, plan, run_dir, llm_stages)
+    new_run = not run_dir
+    try:
+        if llm_stages and (new_run or not Path(run_dir).is_dir()):
+            rc = check_pipeline_models(args, llm_stages)
+            if rc:
+                return rc
+            llm_stages = []
+        if new_run:
             run_dir = create_run_dir(publish=False)
-        except OSError as exc:
-            print(f"[失败] 无法创建运行目录：{exc}", file=sys.stderr)
-            return 1
+            print(f"[本轮] {run_dir}")
+        log = RunLog(run_dir, 'pipeline')
+        return log.run(execute_pipeline, args, plan, run_dir, llm_stages, new_run, log)
+    except (OSError, ValueError) as exc:
+        print(f"[失败] {exc}", file=sys.stderr)
+        return 1
+
+
+def execute_pipeline(args, plan, run_dir, llm_stages, new_run=False, log=None):
+    def step(name, operation, *values, **kwargs):
+        if log:
+            return log.step(name, operation, *values, **kwargs)
+        return operation(*values, **kwargs)
+
+    if log and args.resume and "parse" not in plan:
+        def check_source():
+            from stages.parse_resume import check_resume_source, read_resume_source
+
+            check_resume_source(run_dir, read_resume_source(args.resume))
+            return 0
+
+        step("check_resume", check_source)
+
+    # LLM 预检：只要有 LLM 阶段就先检查配置
+    if llm_stages:
+        rc = step("llm_check", check_pipeline_models, args, llm_stages)
+        if rc != 0:
+            return rc
 
     for stage in plan:
         try:
@@ -393,30 +432,30 @@ def main(argv: list[str] | None = None) -> int:
 
         if stage == "merge" and "match" in plan and "--force" not in cmd:
             cmd.append("--force")
-        rc = run_cmd(cmd, dry_run=args.dry_run, env_overrides=stage_llm_environment(args, stage))
+        rc = step(stage, run_cmd, cmd, dry_run=args.dry_run, env_overrides=stage_llm_environment(args, stage))
         if rc != 0:
             print(f"\n[失败] 阶段 {stage} 退出码 {rc}", file=sys.stderr)
             print(f"续跑命令: python scripts/pipeline.py --run-dir \"{run_dir}\" --from {stage}",
                   file=sys.stderr)
-            return 1
+            return 130 if rc == 130 else 1
 
         if stage == "parse" and new_run:
-            try:
+            def publish_latest():
                 write_text(latest_pointer(), run_dir)
-            except OSError as exc:
-                print(f"[失败] 更新 LATEST 失败（已保留运行目录 {run_dir}）：{exc}", file=sys.stderr)
-                return 1
+                return 0
+
+            step("publish_latest", publish_latest)
 
         extra = post_stage_cmd(stage, args, stage_dir)
         if extra:
-            rc = run_cmd(extra, dry_run=args.dry_run)
+            rc = step("write_application_md", run_cmd, extra, dry_run=args.dry_run)
             if rc != 0:
                 print(f"\n[失败] {stage} 的后处理退出码 {rc}", file=sys.stderr)
                 return 1
 
         # 快速模式：没有 merge 也要给下游一份候选池
         if stage == "match" and args.match_mode == "quick":
-            rc = ensure_qualified_pool(stage_dir, dry_run=args.dry_run, force=True)
+            rc = step("build_qualified_pool", ensure_qualified_pool, stage_dir, dry_run=args.dry_run, force=True)
             if rc != 0:
                 return 1
 

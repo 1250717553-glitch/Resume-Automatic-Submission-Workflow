@@ -19,6 +19,7 @@ from zhilian import selectors
 from zhilian.parsers import extract_job_id, safe_job_link
 from zhilian.login_state import detect_login_state
 from utils.log import write_json
+from utils.run_log import RunLog
 from deliver.material_index import (file_digest, image_matches, material_digest, marker_digest,
                                     marker_matches, resolve_material)
 
@@ -38,11 +39,12 @@ def _job_folders(run_dir, index, job=None):
 
 
 def _greeting(run_dir, index, job=None, *, require_identity=False):
-    if require_identity:
-        resolve_material(run_dir, job, 'greeting', index=index, require_identity=True)
+    path = (resolve_material(run_dir, job, 'greeting', index=index, require_identity=require_identity)
+            if job is not None else None)
     for folder in _job_folders(run_dir, index, job):
-        if require_identity and (not marker_matches(folder, job) or marker_digest(folder) != material_digest(run_dir, job, index=index)):
-            continue
+        if job is not None and (require_identity or path or (folder / 'job_id.txt').exists()):
+            if not marker_matches(folder, job) or marker_digest(folder) != material_digest(run_dir, job, index=index):
+                continue
         md = folder / '岗位信息+招呼语.md'
         if md.is_file():
             text = md.read_text(encoding='utf-8')
@@ -50,7 +52,6 @@ def _greeting(run_dir, index, job=None, *, require_identity=False):
             if match and match.group(1).strip() not in ('', '（未生成）'):
                 return match.group(1).strip()
     if job is not None:
-        path = resolve_material(run_dir, job, 'greeting', index=index, require_identity=require_identity)
         return path.read_text(encoding='utf-8').strip() if path else ''
     root = Path(materials_dir(run_dir))
     matches = sorted(p for p in root.iterdir() if p.name.startswith(f'greeting_{index}_') and p.suffix == '.txt') if root.exists() else []
@@ -510,13 +511,21 @@ def main(argv=None) -> int:
     parser.add_argument('--sort', choices=('index', 'score'), default='index',
                         help='计划顺序：默认按序号，score=按匹配分从高到低')
     args = parser.parse_args(argv)
+    root = Path(args.run_dir).resolve()
+    if not root.is_dir():
+        print('投递失败：运行目录不存在', file=sys.stderr)
+        return 1
+    log = RunLog(root, 'apply')
+    return log.run(log.step, 'delivery' if args.yes else 'preview', _apply, args, root)
+
+
+def _apply(args, root) -> int:
     if args.image:
         shared = Path(args.image).expanduser()
         if not shared.is_file() or shared.stat().st_size <= 0:
             print(f'--image 不是可用图片或大小为 0：{shared}', file=sys.stderr)
             return 2
     try:
-        root = Path(args.run_dir).resolve()
         candidates = Path(qualified_jobs_path(root)).read_bytes()
         candidate_digest = hashlib.sha256(candidates).hexdigest()
         jobs = json.loads(candidates.decode('utf-8'))

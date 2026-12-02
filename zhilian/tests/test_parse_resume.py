@@ -53,3 +53,24 @@ def test_validation_conflicts():
     report = module.validate_profile(profile)
     assert any('毕业年份' in x for x in report['warnings'])
     assert any('矛盾' in x for x in report['warnings'])
+
+
+def test_distinct_resumes_cannot_reuse_another_run(tmp_path, monkeypatch):
+    first, second, run = tmp_path / 'backend.md', tmp_path / 'analysis.md', tmp_path / 'run'
+    first.write_text('负责 Python 后端服务。', encoding='utf-8')
+    second.write_text('使用 Tableau 制作业务看板。', encoding='utf-8')
+    calls = []
+
+    def fake(prompt, **kwargs):
+        calls.append(prompt)
+        return {'skills': ['Python']} if 'Python' in prompt else {'skills': ['Tableau']}
+
+    monkeypatch.setattr(module, 'chat_json', fake)
+    assert module.main([str(first), '--run-dir', str(run)]) == 0
+    assert module.main([str(second), '--run-dir', str(run)]) == 1
+    assert module.main([str(second), '--run-dir', str(run), '--force']) == 1
+    assert len(calls) == 1
+    assert (run / 'state/resume_text.txt').read_text(encoding='utf-8') == first.read_text(encoding='utf-8')
+    other = tmp_path / 'analysis'
+    assert module.main([str(second), '--run-dir', str(other)]) == 0
+    assert json.loads((other / 'state/profile.json').read_text(encoding='utf-8'))['skills'] == ['Tableau']

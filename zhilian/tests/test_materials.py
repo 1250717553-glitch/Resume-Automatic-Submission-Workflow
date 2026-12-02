@@ -7,6 +7,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from stages import gen_materials as module
 from stages.parse_resume import normalize_profile
 from deliver import write_application_md, render
+from deliver import apply
+from deliver.material_index import StaleMaterial
 from verify import verify_no_fabrication, verify_image
 
 
@@ -112,3 +114,68 @@ def test_fabrication_checks_facts_not_suggestions(tmp_path):
     assert any(x['term'] == 'Docker' for x in report['suspects'])
     assert not any(x['term'] == 'Kubernetes' for x in report['suspects'])
     assert verify_no_fabrication.main([str(tmp_path), '--only', '1', '--allow', 'Docker,123', '--allow', '0']) == 0
+
+
+def test_greetings_use_each_runs_resume_and_company(tmp_path, monkeypatch):
+    def fake(prompt, **kwargs):
+        if '订单系统' in prompt:
+            assert '零售系统' in prompt and '数据看板' not in prompt
+            return {'greeting': '我用 Python 维护订单系统。'}
+        assert '看板平台' in prompt and 'Tableau' in prompt and '订单系统' not in prompt
+        return {'greeting': '我用 Tableau 制作数据看板。'}
+
+    monkeypatch.setattr(module, 'chat_json', fake)
+    for folder, skill, fact, company, context in [
+        ('backend', 'Python', '维护订单系统', '甲科技', '零售系统'),
+        ('analysis', 'Tableau', '制作数据看板', '乙科技', '看板平台'),
+    ]:
+        run = tmp_path / folder
+        run.mkdir()
+        profile = setup_run(run)
+        profile['skills'] = [skill]
+        profile['work_experience'][0]['description'] = fact
+        module.write_json(run / 'state/profile.json', profile)
+        (run / 'state/resume_text.txt').write_text(f'用 {skill} {fact}', encoding='utf-8')
+        job = {'job_id': 'a', 'company': company, 'title': '研发', 'company_info': context}
+        module.write_json(run / 'state/qualified_jobs.json', [job])
+        assert module.main([str(run), '--resume-mode', 'skip']) == 0
+        assert write_application_md.main([str(run)]) == 0
+        assert fact in apply._greeting(run, 1, job, require_identity=True)
+
+
+def test_changed_inputs_invalidate_existing_greeting_and_markdown(tmp_path):
+    profile = setup_run(tmp_path)
+    job = module.load_jobs(tmp_path)[0]
+    args = [str(tmp_path), '--only', '1', '--greeting-mode', 'default', '--resume-mode', 'skip']
+    assert module.main(args) == 0
+    assert write_application_md.main([str(tmp_path), '--only', '1']) == 0
+    assert 'Python' in apply._greeting(tmp_path, 1, job)
+    profile['skills'] = ['Tableau']
+    profile['work_experience'][0]['description'] = '使用 Tableau 制作数据看板'
+    module.write_json(tmp_path / 'state/profile.json', profile)
+    (tmp_path / 'state/resume_text.txt').write_text('使用 Tableau 制作数据看板', encoding='utf-8')
+    job['detail_jd'] = '负责 Tableau 运营看板'
+    module.write_json(tmp_path / 'state/qualified_jobs.json', [job])
+    with pytest.raises(StaleMaterial):
+        apply._greeting(tmp_path, 1, job)
+    assert module.main(args) == 0
+    greeting = apply._greeting(tmp_path, 1, job)
+    assert 'Tableau' in greeting and 'Python' not in greeting
+    path = next((tmp_path / 'materials').glob('greeting_1_*.txt'))
+    path.unlink()
+    assert module.main(args) == 0
+    assert path.read_text(encoding='utf-8') == greeting
+
+
+def test_default_greeting_prefers_relevant_experience_and_verifies_opening(tmp_path):
+    profile = setup_run(tmp_path)
+    profile['skills'] = ['Python', 'Tableau']
+    profile['work_experience'][0]['description'] = '使用 Python 开发订单服务。使用 Tableau 制作销售报表'
+    module.write_json(tmp_path / 'state/profile.json', profile)
+    (tmp_path / 'state/resume_text.txt').write_text(profile['work_experience'][0]['description'], encoding='utf-8')
+    job = {'company': 'Example 公司', 'title': 'BI 工程师', 'detail_jd': 'Tableau 销售报表'}
+    module.write_json(tmp_path / 'state/qualified_jobs.json', [job])
+    assert module.main([str(tmp_path), '--greeting-mode', 'default', '--resume-mode', 'skip']) == 0
+    greeting = apply._greeting(tmp_path, 1, job)
+    assert 'Example 公司' in greeting and 'Tableau 制作销售报表' in greeting and 'Python' not in greeting
+    assert verify_no_fabrication.main([str(tmp_path), '--pre-render', '--skip-resume']) == 0

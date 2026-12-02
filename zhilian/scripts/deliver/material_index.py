@@ -11,13 +11,17 @@ from pathlib import Path
 import re
 import unicodedata
 
-from paths import materials_dir, deliver_dir, qualified_jobs_path
-from zhilian.parsers import normalize_link
+from paths import materials_dir, deliver_dir, profile_path, qualified_jobs_path, resume_text_path
+from zhilian.parsers import JOB_FIELDS, normalize_link
 from utils.log import write_json, write_text
 
 
 class MaterialMismatch(ValueError):
     """材料 meta 与目标岗位身份不一致（序号漂移/错配），必须重新生成。"""
+
+
+class StaleMaterial(MaterialMismatch):
+    """同岗位的材料使用了不同版本的简历或岗位资料。"""
 
 
 def _fold(value) -> str:
@@ -82,9 +86,23 @@ def file_digest(path: Path) -> str:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def mark_generated_file(path: Path, job: dict, *, source_digest: str | None = None) -> None:
+def resume_revision(run_dir) -> tuple[str | None, str | None]:
+    profile, original = Path(profile_path(run_dir)), Path(resume_text_path(run_dir))
+    return (file_digest(profile) if profile.is_file() else None,
+            file_digest(original) if original.is_file() else None)
+
+
+def material_revision(job: dict, resume: tuple) -> str:
+    fields = {key: job.get(key) or '' for key in JOB_FIELDS if key not in ('crawled_at', 'source_keyword')}
+    data = json.dumps([resume, fields], sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(data.encode('utf-8')).hexdigest()
+
+
+def mark_generated_file(path: Path, job: dict, *, source_digest: str | None = None,
+                        input_revision: str | None = None, mode: str | None = None) -> None:
     write_json(path.with_suffix(path.suffix + '.meta.json'), {
         'job': job_metadata(job), 'sha256': file_digest(path), 'source_digest': source_digest,
+        'input_revision': input_revision, 'mode': mode,
     })
 
 
@@ -105,6 +123,27 @@ def image_matches(path: Path, job: dict, source: Path | None) -> bool:
                 and meta.get('sha256') == file_digest(path))
 
 
+def _material_metadata(path: Path, kind: str) -> dict:
+    if kind == 'greeting':
+        return _file_metadata(path) or {}
+    bundle = json.loads(path.read_text(encoding='utf-8'))
+    if not isinstance(bundle, dict):
+        raise MaterialMismatch(f'{path.name} 的简历结构无效')
+    return {'job': bundle.get('meta'), 'input_revision': bundle.get('input_revision')}
+
+
+def material_is_current(path: Path, kind: str, job: dict, revision: str, *, mode=None) -> bool:
+    try:
+        if not path.is_file() or not path.stat().st_size:
+            return False
+        meta = _material_metadata(path, kind)
+    except (OSError, ValueError):
+        return False
+    identity = meta.get('job')
+    return (isinstance(identity, dict) and _same(identity, job)
+            and meta.get('input_revision') == revision and meta.get('mode') == mode)
+
+
 def resolve_material(run_dir, job: dict, kind: str, index: int | None = None, *, require_identity=False) -> Path | None:
     """When several filenames share a display index, select by verified job identity."""
     if kind not in ('resume', 'greeting'):
@@ -120,22 +159,23 @@ def resolve_material(run_dir, job: dict, kind: str, index: int | None = None, *,
     paths = _material_files(run_dir, kind, index)
     matched, legacy = [], []
     for path in paths:
-        if kind == 'resume':
-            bundle = json.loads(path.read_text(encoding='utf-8'))
-            if not isinstance(bundle, dict):
-                raise MaterialMismatch(f'{path.name} 的简历结构无效')
-            identity = bundle.get('meta')
-        else:
-            meta = _file_metadata(path)
-            identity = meta['job'] if meta else None
+        meta = _material_metadata(path, kind)
+        identity = meta.get('job')
         if not isinstance(identity, dict) or not any(_identity(identity)):
             legacy.append(path)
         elif _same(identity, job):
-            matched.append(path)
-    if not require_identity and len(paths) == 1 and legacy:
+            matched.append((path, meta.get('input_revision')))
+    if any(revision is not None for _, revision in matched):
+        current = material_revision(job, resume_revision(run_dir))
+        fresh = [path for path, revision in matched if revision == current]
+        if len(fresh) == 1:
+            return fresh[0]
+        if not fresh:
+            raise StaleMaterial(f'#{index} 的 {kind} 对应的简历或岗位已变更，请重新生成材料')
+    elif len(matched) == 1:
+        return matched[0][0]
+    elif not require_identity and len(paths) == 1 and legacy:
         return legacy[0]
-    if len(matched) == 1:
-        return matched[0]
     if paths:
         raise MaterialMismatch(f'#{index} 的 {kind} 材料缺少唯一岗位身份，请重新生成或明确指定已核对的材料')
     return None
@@ -145,7 +185,11 @@ def material_digest(run_dir, job: dict, index: int | None = None) -> str:
     """本次将发送材料的内容摘要（招呼语 + 简历材料）；缺件也纳入摘要。"""
     parts = []
     for kind in ('greeting', 'resume'):
-        path = resolve_material(run_dir, job, kind, index=index)
+        try:
+            path = resolve_material(run_dir, job, kind, index=index)
+        except StaleMaterial:
+            # 仅用此摘要时，已失效的材料等同缺件；读取某种材料时仍须单独核验。
+            path = None
         if path is None or not Path(path).is_file():
             parts.append(f'{kind}:missing')
             continue

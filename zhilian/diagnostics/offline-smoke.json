@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "invocations": [
+    {
+      "entrypoint": "pipeline",
+      "status": "ok",
+      "exit_code": 0,
+      "steps": [
+        {
+          "stage": "parse",
+          "duration_ms": 119,
+          "exit_code": 0
+        },
+        {
+          "stage": "publish_latest",
+          "duration_ms": 0,
+          "exit_code": 0
+        },
+        {
+          "stage": "infer",
+          "duration_ms": 118,
+          "exit_code": 0
+        }
+      ]
+    },
+    {
+      "entrypoint": "pipeline",
+      "status": "ok",
+      "exit_code": 0,
+      "steps": [
+        {
+          "stage": "llm_check",
+          "duration_ms": 227,
+          "exit_code": 0
+        },
+        {
+          "stage": "materials",
+          "duration_ms": 124,
+          "exit_code": 0
+        },
+        {
+          "stage": "write_application_md",
+          "duration_ms": 155,
+          "exit_code": 0
+        },
+        {
+          "stage": "verify",
+          "duration_ms": 133,
+          "exit_code": 0
+        },
+        {
+          "stage": "render",
+          "duration_ms": 246,
+          "exit_code": 0
+        }
+      ]
+    },
+    {
+      "entrypoint": "apply",
+      "status": "ok",
+      "exit_code": 0,
+      "steps": [
+        {
+          "stage": "preview",
+          "duration_ms": 3,
+          "exit_code": 0
+        }
+      ]
+    }
+  ]
+}

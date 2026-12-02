@@ -50,6 +50,7 @@ def latest_pointer() -> str:
 def profile_path(run_dir): return str(Path(run_dir).resolve() / 'state/profile.json')
 def profile_validation_path(run_dir): return str(Path(run_dir).resolve() / 'state/profile_validation.json')
 def crawl_params_path(run_dir): return str(Path(run_dir).resolve() / 'state/crawl_params.json')
+def role_recommendations_path(run_dir): return str(Path(run_dir).resolve() / 'state/role_recommendations.json')
 def crawl_summary_path(run_dir): return str(Path(run_dir).resolve() / 'state/crawl_summary.json')
 def scored_jobs_path(run_dir): return str(Path(run_dir).resolve() / 'state/scored_jobs.json')
 def qualified_jobs_path(run_dir): return str(Path(run_dir).resolve() / 'state/qualified_jobs.json')
